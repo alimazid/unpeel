@@ -8,7 +8,8 @@
 //!
 //! - `failed` and `failed_to_start` always, with the task's name and the
 //!   reason; they leave nothing unread (the SCHEDULED row's status shows
-//!   them).
+//!   them). Not a failed attempt with a Retry pending (ADR 0017): only its
+//!   last attempt's failure notifies.
 //! - `needs_you` while the Session itself asks nothing: no working signal
 //!   after the instructions, past the working window. An agent's question is its Session's
 //!   NeedsInput edge.
@@ -78,7 +79,9 @@ pub fn for_recorded(
     previous: Option<RunStatus>,
     edges: SessionEdges,
 ) -> Option<RunNotice> {
-    if previous == Some(run.status) {
+    // A failed attempt with a Retry pending is no outcome yet (ADR 0017):
+    // its last attempt is, or the newer Run that dropped the Retry.
+    if previous == Some(run.status) || run.retry_pending {
         return None;
     }
     let typed_nothing = run.prompted_at_ms.is_none();
@@ -177,6 +180,9 @@ mod tests {
             prompted_at_ms: None,
             report: None,
             session_ended: false,
+            retry_of: None,
+            attempt: None,
+            retry_pending: false,
         }
     }
 
@@ -215,6 +221,31 @@ mod tests {
             })
         );
         assert!(!notice.unwrap().marks_unread());
+    }
+
+    #[test]
+    fn a_failed_attempt_with_a_retry_pending_notifies_nothing_and_the_last_one_does() {
+        let reason = "API Error: Can't reach the API server (ENOTFOUND)";
+        let pending = ScheduleRun {
+            retry_pending: true,
+            snippet: Some(format!("Retry pending (attempt 1 of 3 failed): {reason}")),
+            ..prompted(line(RunStatus::Failed, Some(reason)), RunPhase::Working)
+        };
+        for edges in [quiet(), asking()] {
+            let notice = for_recorded(&task(true), &pending, Some(RunStatus::Running), edges);
+            assert_eq!(notice, None);
+        }
+        let last = ScheduleRun {
+            retry_pending: false,
+            attempt: Some(3),
+            snippet: Some(format!("No retry left (attempt 3 of 3 failed): {reason}")),
+            ..pending
+        };
+        let notice = for_recorded(&task(true), &last, Some(RunStatus::Running), quiet());
+        assert_eq!(
+            notice.map(|notice| (notice.kind, notice.body)),
+            Some((NotificationKind::Alert, format!("Failed: {reason}")))
+        );
     }
 
     #[test]

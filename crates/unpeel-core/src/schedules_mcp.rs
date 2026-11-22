@@ -151,8 +151,13 @@ pub fn action_docs() -> Vec<Value> {
         own Session sent one ({{status, summary, atMs}}, the last one), and needsAttention: true \
         while that report is blocked and the Run has not failed. A done agent Run keeps following \
         its Session: each later idle moves endedAtMs and snippet to the latest reply, until the \
-        Session ends, a newer Run starts, or a done report's turn ends. Returns \
-        {RUNS_DEFAULT_LIMIT} Runs unless limit says otherwise."),
+        Session ends, a newer Run starts, or a done report's turn ends. An agent Run whose agent \
+        reported an error is failed with that error as its reason; its occurrence gets up to 3 \
+        attempts. retryPending: true marks a failed attempt the Host will retry unless a newer \
+        Run comes first (its snippet says \"Retry pending (attempt n of 3 failed)\", the last \
+        one's \"No retry left\"); a Retry is a new Run of the same scheduledFor with retryOf \
+        (the Run it retries) and attempt. Returns {RUNS_DEFAULT_LIMIT} Runs unless limit says \
+        otherwise."),
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1126,6 +1126,10 @@ impl HostRuntime {
     /// Session came up stops its task's earlier idle Run Sessions
     /// (`run_sessions.rs`), even if the task was deleted meanwhile.
     fn sweep_schedules(&mut self, emitted: &mut Vec<ServeEvent>) {
+        let reading = crate::schedules::wake::ClockReading::now();
+        if let Some(warning) = self.schedules.observe_wake(reading) {
+            crate::tracelog::trace("host-worker", &warning);
+        }
         let definitions = unpeel_core::schedule_store::load_schedules_and_presets();
         let (schedules, known_presets) = match definitions {
             Ok(definitions) => definitions,

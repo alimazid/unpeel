@@ -22,7 +22,11 @@ impl HostRuntime {
         if !showing && !self.health.due(now) {
             return;
         }
-        let facts = crate::health::host::facts(&self.model.rows, &crate::schedules::clock::now());
+        let facts = crate::health::host::facts(
+            &self.model.rows,
+            &crate::schedules::clock::now(),
+            self.schedules.wake_gate_opens_at_ms(),
+        );
         let router = facts.router.as_ref().map(|agent| agent.session_id.clone());
         let alerts = self.health.run(&facts, now);
         self.show_kept_notices(now);

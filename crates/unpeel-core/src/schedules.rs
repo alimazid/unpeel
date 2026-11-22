@@ -329,6 +329,16 @@ pub struct ScheduleRun {
     /// the Host follows it no more, even if the Session is resumed (#81).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_ended: bool,
+    /// A Retry (ADR 0017): the failed Run of the same occurrence it retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
+    /// Which attempt at its occurrence the Run is; absent means the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    /// A failed attempt the Host retries once it may (ADR 0017), unless a
+    /// newer Run of the task comes first. The line is never rewritten.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry_pending: bool,
 }
 
 /// What a Run's own agent said came of it, from its Session's last
@@ -737,6 +747,9 @@ mod tests {
             prompted_at_ms: None,
             report: None,
             session_ended: false,
+            retry_of: None,
+            attempt: None,
+            retry_pending: false,
         }
     }
 
@@ -798,6 +811,9 @@ mod tests {
             prompted_at_ms: None,
             report: None,
             session_ended: false,
+            retry_of: None,
+            attempt: None,
+            retry_pending: false,
         };
         let folded = fold_runs([
             line("run_a", RunStatus::Running),
@@ -890,6 +906,40 @@ mod tests {
         }))
         .unwrap();
         assert!(line.session_ended && line.needs_attention());
+    }
+
+    #[test]
+    fn the_retry_fields_are_additive_and_a_line_without_them_reads_as_before() {
+        let old: ScheduleRun = serde_json::from_value(serde_json::json!({
+            "run_id": "run_a", "scheduled_for": "2026-11-19T14:00", "status": "done",
+            "started_at_ms": 1, "ended_at_ms": 9, "phase": "working", "prompted_at_ms": 2
+        }))
+        .unwrap();
+        assert_eq!(
+            (old.retry_of.as_deref(), old.attempt, old.retry_pending),
+            (None, None, false)
+        );
+        let written = serde_json::to_value(&old).unwrap();
+        for key in ["retry_of", "attempt", "retry_pending"] {
+            assert!(written.get(key).is_none(), "{key}: {written}");
+        }
+
+        let retry: ScheduleRun = serde_json::from_value(serde_json::json!({
+            "run_id": "run_b", "scheduled_for": "2026-11-19T14:00", "status": "failed",
+            "retry_of": "run_a", "attempt": 2, "retry_pending": true
+        }))
+        .unwrap();
+        assert_eq!(
+            (
+                retry.retry_of.as_deref(),
+                retry.attempt,
+                retry.retry_pending
+            ),
+            (Some("run_a"), Some(2), true)
+        );
+        let again: ScheduleRun =
+            serde_json::from_value(serde_json::to_value(&retry).unwrap()).unwrap();
+        assert_eq!(again, retry);
     }
 
     #[test]

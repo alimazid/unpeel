@@ -31,6 +31,9 @@ pub struct Facts {
     pub router: Option<RouterFacts>,
     /// Running Sessions whose row asks the user something.
     pub asking: HashSet<String>,
+    /// When the scheduler's wake gate opened (or opens) after the Host's
+    /// last sleep (ADR 0016); `None` when it has not slept since it started.
+    pub wake_gate_opens_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -190,7 +193,7 @@ fn findings<'a>(
 ) -> Vec<Finding<'a>> {
     let mut found = Vec::new();
     for task in &facts.tasks {
-        found.extend(missed_fire(task, limits, now));
+        found.extend(missed_fire(task, facts.wake_gate_opens_at_ms, limits, now));
         let Some(runs) = task.runs.as_deref() else {
             continue;
         };
@@ -209,14 +212,20 @@ fn findings<'a>(
 /// Check 1: the task's newest finished Run failed (or failed to start). A
 /// task's failures alert once, and again only after a Run of it is done.
 /// Newest in log order, not by end: a done agent Run's end moves on with
-/// each later turn of its Session (#81).
+/// each later turn of its Session (#81). A failed attempt with a Retry
+/// pending is not an outcome yet (ADR 0017): its last attempt, or the
+/// newer Run that dropped the Retry, speaks for the task.
 fn failed<'a>(task: &'a TaskFacts, runs: &'a [ScheduleRun]) -> Option<Finding<'a>> {
-    let run = runs.iter().rev().find(|run| {
-        matches!(
-            run.status,
-            RunStatus::Done | RunStatus::Failed | RunStatus::FailedToStart
-        )
-    })?;
+    let run = runs
+        .iter()
+        .rev()
+        .filter(|run| !run.retry_pending)
+        .find(|run| {
+            matches!(
+                run.status,
+                RunStatus::Done | RunStatus::Failed | RunStatus::FailedToStart
+            )
+        })?;
     if run.status == RunStatus::Done {
         return None;
     }
@@ -388,17 +397,26 @@ fn blocked_run<'a>(
 
 /// Check 3: the task's next occurrence has come due and no Run of it
 /// started (the scheduler moves the next run on as it fires or skips one).
-fn missed_fire<'a>(task: &'a TaskFacts, limits: &Limits, now: u64) -> Option<Finding<'a>> {
+/// One the wake gate holds is not missed (ADR 0016): the limit counts from
+/// the later of its due time and when the gate opened.
+fn missed_fire<'a>(
+    task: &'a TaskFacts,
+    gate_opens_at: Option<u64>,
+    limits: &Limits,
+    now: u64,
+) -> Option<Finding<'a>> {
     let (due_at, due_ms) = task.next_run.as_ref().filter(|(_, ms)| *ms <= now)?;
+    let counts_from = (*due_ms).max(gate_opens_at.unwrap_or(0));
+    let held = counts_from - due_ms;
     Some(Finding {
-        began_at: Some(*due_ms),
+        began_at: Some(counts_from),
         limit_ms: limits.missed_fire_ms,
         text: Box::new(move |lasted| {
             format!(
                 "Health check: Scheduled Task {} was due at {due_at} ({} ago), and no Run of it \
                  started. The Host's warnings for it say why.",
                 named(&task.schedule),
-                duration(lasted),
+                duration(lasted + held),
             )
         }),
         ..task_finding(

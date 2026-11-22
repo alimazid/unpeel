@@ -9,7 +9,7 @@ use jiff::Zoned;
 use unpeel_core::schedules::{RunStatus, Schedule, ScheduleClock, ScheduleRun, ScheduleTrigger};
 
 use super::clock;
-use super::step::{step, Action, LaunchPlan, RunKind, RunObservation, TaskState};
+use super::step::{step, Action, LaunchPlan, RunKind, RunObservation, TaskState, Timing};
 
 /// New York's rules: 2026-03-08 02:00 EST jumps to 03:00 EDT, 2026-11-01
 /// 02:00 EDT falls back to 01:00 EST.
@@ -79,10 +79,15 @@ fn fired_at(mut task: TaskState, occurrence: &str) -> TaskState {
 
 fn run_step(task: &TaskState, now: &Zoned) -> Vec<Action> {
     let mut next = 0;
-    step(std::slice::from_ref(task), now, &mut || {
-        next += 1;
-        format!("run_{next}")
-    })
+    step(
+        std::slice::from_ref(task),
+        now,
+        &Timing::default(),
+        &mut || {
+            next += 1;
+            format!("run_{next}")
+        },
+    )
 }
 
 fn started(actions: &[Action]) -> Vec<&ScheduleRun> {

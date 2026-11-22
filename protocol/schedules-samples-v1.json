@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "note": "Fork-only: Scheduled Tasks. Host state on disk (`seed`) and the exact `GET /mobile/schedules` and `GET /mobile/schedules/runs` bodies a Host answers from it (`responses`). The Rust Host test seeds a private root from `seed` and compares its answer to `responses` (except `revision`, whose value is opaque); the Swift tests decode `responses` with the shared DTOs. Run status and Trigger kind are open sets: a Controller renders a value it does not know generically. A Run's `report` (#81, additive, absent until there is one) is its own Session's last `sessions report` during the Run: `status` (an open set) and `summary`, with `atMs` when it was sent. `needsAttention` (#81, additive, `true` or absent) is the Host's word that the Run needs the user: its report is `blocked` and the Run has not failed. A Controller shows it as needing attention whatever its Run status, and never derives that from `report` itself.",
+  "note": "Fork-only: Scheduled Tasks. Host state on disk (`seed`) and the exact `GET /mobile/schedules` and `GET /mobile/schedules/runs` bodies a Host answers from it (`responses`). The Rust Host test seeds a private root from `seed` and compares its answer to `responses` (except `revision`, whose value is opaque); the Swift tests decode `responses` with the shared DTOs. Run status and Trigger kind are open sets: a Controller renders a value it does not know generically. A Run's `report` (#81, additive, absent until there is one) is its own Session's last `sessions report` during the Run: `status` (an open set) and `summary`, with `atMs` when it was sent. `needsAttention` (#81, additive, `true` or absent) is the Host's word that the Run needs the user: its report is `blocked` and the Run has not failed. A Controller shows it as needing attention whatever its Run status, and never derives that from `report` itself. A Retry (#90, ADR 0017, additive) is a new Run of the same `scheduledFor`: its `retryOf` names the failed Run it retries and `attempt` its attempt number (both absent on a first attempt). `retryPending` (`true` or absent) marks a failed attempt the Host will retry unless a newer Run of the task comes first; its line is never rewritten, and its `snippet` says the same in words.",
   "seed": {
     "appState": {
       "schedules": [
@@ -152,6 +152,37 @@
         }
       ],
       "sch_overlap": [
+        {
+          "run_id": "run_flaky",
+          "scheduled_for": "2026-11-04T22:00",
+          "started_at_ms": 1793847600000,
+          "ended_at_ms": 1793847660000,
+          "status": "failed",
+          "late": false,
+          "session_id": "2b7e4c1a-9d3f-4e8b-a6c5-7f1e2d3c4b5a",
+          "exit_code": null,
+          "reason": "API Error: Can't reach the API server (ENOTFOUND)",
+          "snippet": "Retry pending (attempt 1 of 3 failed): API Error: Can't reach the API server (ENOTFOUND)",
+          "phase": "working",
+          "prompted_at_ms": 1793847604000,
+          "retry_pending": true
+        },
+        {
+          "run_id": "run_flaky_retry",
+          "scheduled_for": "2026-11-04T22:00",
+          "started_at_ms": 1793847960000,
+          "ended_at_ms": 1793848200000,
+          "status": "done",
+          "late": true,
+          "session_id": "6d5c4b3a-2f1e-4d0c-9b8a-7e6f5d4c3b2a",
+          "exit_code": null,
+          "reason": null,
+          "snippet": "Nightly report written.",
+          "phase": "working",
+          "prompted_at_ms": 1793847964000,
+          "retry_of": "run_flaky",
+          "attempt": 2
+        },
         {
           "run_id": "run_overnight",
           "scheduled_for": "2026-11-05T22:00",
@@ -339,6 +370,65 @@
               "atMs": 1793976350000
             },
             "needsAttention": true
+          }
+        ]
+      }
+    },
+    "retryRuns": {
+      "query": { "scheduleID": "sch_overlap" },
+      "body": {
+        "scheduleID": "sch_overlap",
+        "runs": [
+          {
+            "runID": "run_behind",
+            "scheduledFor": "2026-11-06T22:00",
+            "startedAtMs": null,
+            "endedAtMs": 1794020420000,
+            "status": "skipped",
+            "late": false,
+            "sessionID": null,
+            "exitCode": null,
+            "reason": "the previous Run was still in progress",
+            "snippet": null
+          },
+          {
+            "runID": "run_overnight",
+            "scheduledFor": "2026-11-05T22:00",
+            "startedAtMs": 1793934000000,
+            "endedAtMs": null,
+            "status": "needs_you",
+            "late": false,
+            "sessionID": "9a1c2b3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+            "exitCode": null,
+            "reason": "the agent is waiting for an answer",
+            "snippet": null
+          },
+          {
+            "runID": "run_flaky_retry",
+            "scheduledFor": "2026-11-04T22:00",
+            "startedAtMs": 1793847960000,
+            "endedAtMs": 1793848200000,
+            "status": "done",
+            "late": true,
+            "sessionID": "6d5c4b3a-2f1e-4d0c-9b8a-7e6f5d4c3b2a",
+            "exitCode": null,
+            "reason": null,
+            "snippet": "Nightly report written.",
+            "retryOf": "run_flaky",
+            "attempt": 2
+          },
+          {
+            "runID": "run_flaky",
+            "scheduledFor": "2026-11-04T22:00",
+            "startedAtMs": 1793847600000,
+            "endedAtMs": 1793847660000,
+            "status": "failed",
+            "late": false,
+            "sessionID": "2b7e4c1a-9d3f-4e8b-a6c5-7f1e2d3c4b5a",
+            "exitCode": null,
+            "reason": "API Error: Can't reach the API server (ENOTFOUND)",
+            "snippet": "Retry pending (attempt 1 of 3 failed): API Error: Can't reach the API server (ENOTFOUND)",
+            "retryPending": true
           }
         ]
       }

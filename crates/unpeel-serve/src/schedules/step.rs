@@ -20,6 +20,7 @@ use super::agent_run::{self, AgentObservation};
 use super::clock;
 use super::follow;
 use super::trigger::Trigger;
+use super::{retry, wake};
 
 /// A Run that starts later than this after its occurrence is late.
 pub const LATE_AFTER_MS: u64 = 2 * 60_000;
@@ -82,6 +83,44 @@ pub enum RunObservation {
     Agent(AgentObservation),
 }
 
+/// What a step knows of the Host's wakefulness, and the pace of Retries
+/// (ADRs 0016, 0017). The default is a Host that has not slept since it
+/// started, at the production pace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// When the Host last woke from a sleep (`wake::WakeGate`); `None`
+    /// since it started, which is not a wake.
+    pub awake_since_ms: Option<u64>,
+    /// How long the Host must have been awake before a Run starts.
+    pub awake_ms: u64,
+    /// How long after a failed attempt ended its Retry may start.
+    pub retry_spacing_ms: u64,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            awake_since_ms: None,
+            awake_ms: wake::AWAKE_MS,
+            retry_spacing_ms: retry::RETRY_SPACING_MS,
+        }
+    }
+}
+
+impl Timing {
+    /// When the wake gate opens (opened) after the last sleep; `None` when
+    /// the Host has not slept since it started.
+    pub fn gate_opens_at_ms(&self) -> Option<u64> {
+        self.awake_since_ms
+            .map(|since| since.saturating_add(self.awake_ms))
+    }
+
+    /// Whether a scheduled Run may start now.
+    pub fn gate_open(&self, now_ms: u64) -> bool {
+        self.gate_opens_at_ms().is_none_or(|opens| now_ms >= opens)
+    }
+}
+
 /// One task as the step sees it.
 #[derive(Debug, Clone)]
 pub struct TaskState {
@@ -125,11 +164,12 @@ pub enum Action {
 pub fn step(
     tasks: &[TaskState],
     now: &Zoned,
+    timing: &Timing,
     new_run_id: &mut dyn FnMut() -> String,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     for task in tasks {
-        step_task(task, now, new_run_id, &mut actions);
+        step_task(task, now, timing, new_run_id, &mut actions);
     }
     actions
 }
@@ -167,6 +207,7 @@ impl LatestRun {
 fn step_task(
     task: &TaskState,
     now: &Zoned,
+    timing: &Timing,
     new_run_id: &mut dyn FnMut() -> String,
     actions: &mut Vec<Action>,
 ) {
@@ -178,14 +219,14 @@ fn step_task(
         status: task.latest_run.as_ref().map(|run| run.status),
     };
 
-    runs.extend(finish_latest(task, &mut latest, now_ms));
+    let finished = finish_latest(task, &mut latest, now_ms);
+    let latest_line = finished.clone().or_else(|| task.latest_run.clone());
+    runs.extend(finished.map(|run| record(schedule_id, run)));
 
     if let Some(run_id) = &task.run_now {
         let start = RunStart {
-            run_id: run_id.clone(),
-            scheduled_for: None,
-            late: false,
             skip_reason: "a Run was already in progress",
+            ..RunStart::new(run_id.clone(), None, false)
         };
         runs.push(skip_or_launch(task, &mut latest, start, now_ms));
     }
@@ -193,11 +234,17 @@ fn step_task(
     let trigger = Trigger::parse(&task.schedule.trigger).filter(|_| task.schedule.enabled);
     let mut after = super::trigger::counts_from(&task.schedule, &task.clock, now.time_zone());
     let mut last_occurrence = task.clock.last_occurrence.clone();
-    let due = trigger.zip(after).and_then(|(trigger, after)| {
-        trigger
-            .latest_due(after, now.datetime())
-            .map(|occurrence| (trigger, occurrence))
-    });
+    // A due occurrence waits, unfired, until the Host has been awake a
+    // minute (ADR 0016): it is never skipped for that, and the clock keeps
+    // publishing it as the next run.
+    let due = trigger
+        .zip(after)
+        .filter(|_| timing.gate_open(now_ms))
+        .and_then(|(trigger, after)| {
+            trigger
+                .latest_due(after, now.datetime())
+                .map(|occurrence| (trigger, occurrence))
+        });
     if let Some((trigger, occurrence)) = due {
         after = Some(occurrence);
         last_occurrence = Some(clock::format_datetime(occurrence));
@@ -209,6 +256,22 @@ fn step_task(
             now,
             new_run_id,
         ));
+    }
+
+    // A pending Retry starts only while its failed attempt is still the
+    // latest Run: anything this step started or recorded took its place.
+    let retry = latest_line
+        .filter(|line| latest.id.as_deref() == Some(line.run_id.as_str()))
+        .and_then(|line| retry::due(task, &line, timing, now_ms));
+    if let Some(retry) = retry {
+        let late = clock::parse_datetime(&retry.scheduled_for)
+            .is_some_and(|occurrence| started_late(occurrence, now));
+        let start = RunStart {
+            retry_of: Some(retry.retry_of),
+            attempt: Some(retry.attempt),
+            ..RunStart::new(new_run_id(), Some(retry.scheduled_for), late)
+        };
+        runs.push(skip_or_launch(task, &mut latest, start, now_ms));
     }
 
     let clock = clock_after(trigger, after, last_occurrence, latest, now.time_zone());
@@ -223,7 +286,7 @@ fn step_task(
 
 /// The latest Run's next line, once its Session (or agent) says how it
 /// ended or where it is; it becomes the latest as the clock publishes it.
-fn finish_latest(task: &TaskState, latest: &mut LatestRun, now_ms: u64) -> Option<Action> {
+fn finish_latest(task: &TaskState, latest: &mut LatestRun, now_ms: u64) -> Option<ScheduleRun> {
     let finished = finish(
         task.latest_run.as_ref()?,
         &task.observation,
@@ -231,7 +294,7 @@ fn finish_latest(task: &TaskState, latest: &mut LatestRun, now_ms: u64) -> Optio
         now_ms,
     )?;
     latest.update(&finished);
-    Some(record(&task.schedule.id, finished))
+    Some(finished)
 }
 
 /// The clock a step leaves: the last occurrence it fired, the next one
@@ -255,13 +318,29 @@ fn clock_after(
     }
 }
 
-/// A Run about to begin, for Run now or an occurrence.
+/// A Run about to begin, for Run now, an occurrence or a Retry.
 struct RunStart {
     run_id: String,
     scheduled_for: Option<String>,
     late: bool,
     /// Why it is skipped when the latest Run is still in progress.
     skip_reason: &'static str,
+    /// A Retry: the Run it retries, and its attempt number.
+    retry_of: Option<String>,
+    attempt: Option<u32>,
+}
+
+impl RunStart {
+    fn new(run_id: String, scheduled_for: Option<String>, late: bool) -> Self {
+        Self {
+            run_id,
+            scheduled_for,
+            late,
+            skip_reason: "the previous Run was still in progress",
+            retry_of: None,
+            attempt: None,
+        }
+    }
 }
 
 /// The Run's line: skipped while the latest Run is still in progress, else
@@ -278,7 +357,7 @@ fn skip_or_launch(
             skipped(start.run_id, start.scheduled_for, now_ms, start.skip_reason),
         )
     } else {
-        launch(task, start.run_id, start.scheduled_for, start.late, now_ms)
+        launch(task, start, now_ms)
     };
     latest.observe(&action);
     action
@@ -295,14 +374,11 @@ fn fire(
     new_run_id: &mut dyn FnMut() -> String,
 ) -> Vec<Action> {
     let now_ms = clock::epoch_ms(now);
-    let late = clock::due_ms(occurrence, now.time_zone())
-        .is_some_and(|due_ms| now_ms.saturating_sub(due_ms) > LATE_AFTER_MS);
-    let start = RunStart {
-        run_id: new_run_id(),
-        scheduled_for: Some(clock::format_datetime(occurrence)),
-        late,
-        skip_reason: "the previous Run was still in progress",
-    };
+    let start = RunStart::new(
+        new_run_id(),
+        Some(clock::format_datetime(occurrence)),
+        started_late(occurrence, now),
+    );
     let mut runs = vec![skip_or_launch(task, latest, start, now_ms)];
     if trigger.is_once() {
         runs.push(Action::Disable {
@@ -310,6 +386,13 @@ fn fire(
         });
     }
     runs
+}
+
+/// A Run of `occurrence` starting `now` is late: more than
+/// [`LATE_AFTER_MS`] after it.
+fn started_late(occurrence: jiff::civil::DateTime, now: &Zoned) -> bool {
+    clock::due_ms(occurrence, now.time_zone())
+        .is_some_and(|due_ms| clock::epoch_ms(now).saturating_sub(due_ms) > LATE_AFTER_MS)
 }
 
 /// The Run's next line: its Session's new report on it, then how the
@@ -376,20 +459,14 @@ pub(super) fn session_lost(observation: &RunObservation) -> Option<String> {
 
 /// Start the Run, or record it failed when it cannot start (the Project or
 /// preset is gone): the task itself stays as it is.
-fn launch(
-    task: &TaskState,
-    run_id: String,
-    scheduled_for: Option<String>,
-    late: bool,
-    now_ms: u64,
-) -> Action {
+fn launch(task: &TaskState, start: RunStart, now_ms: u64) -> Action {
     let run = ScheduleRun {
-        run_id,
-        scheduled_for,
+        run_id: start.run_id,
+        scheduled_for: start.scheduled_for,
         started_at_ms: Some(now_ms),
         ended_at_ms: None,
         status: RunStatus::Running,
-        late,
+        late: start.late,
         session_id: None,
         exit_code: None,
         reason: None,
@@ -398,6 +475,9 @@ fn launch(
         prompted_at_ms: None,
         report: None,
         session_ended: false,
+        retry_of: start.retry_of,
+        attempt: start.attempt,
+        retry_pending: false,
     };
     match &task.launch {
         Ok(plan) => Action::Start {
@@ -441,6 +521,9 @@ fn skipped(
         prompted_at_ms: None,
         report: None,
         session_ended: false,
+        retry_of: None,
+        attempt: None,
+        retry_pending: false,
     }
 }
 

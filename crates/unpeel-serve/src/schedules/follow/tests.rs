@@ -6,7 +6,9 @@ use crate::schedules::agent_run::{
     AgentActivity, AgentObservation, AgentStatus, WORKING_TIMEOUT_MS,
 };
 use crate::schedules::clock;
-use crate::schedules::step::{step, Action, LaunchPlan, RunKind, RunObservation, TaskState};
+use crate::schedules::step::{
+    step, Action, LaunchPlan, RunKind, RunObservation, TaskState, Timing,
+};
 use jiff::civil::date;
 use jiff::tz::{self, TimeZone};
 use jiff::Zoned;
@@ -74,6 +76,9 @@ fn done_run() -> ScheduleRun {
         prompted_at_ms: Some(ms(1, 0)),
         report: None,
         session_ended: false,
+        retry_of: None,
+        attempt: None,
+        retry_pending: false,
     }
 }
 
@@ -135,7 +140,9 @@ fn line(
             time: "23:00".into(),
         })
     };
-    let actions = step(&[state], at, &mut || "run_new".to_string());
+    let actions = step(&[state], at, &Timing::default(), &mut || {
+        "run_new".to_string()
+    });
     let mut lines = actions.into_iter().filter_map(|action| match action {
         Action::Record { run, .. } => Some(run),
         _ => None,
@@ -454,7 +461,9 @@ fn a_followed_run_never_holds_back_the_next_occurrence() {
             time: "09:05".into(),
         })
     };
-    let actions = step(&[state], &now(5, 0), &mut || "run_next".to_string());
+    let actions = step(&[state], &now(5, 0), &Timing::default(), &mut || {
+        "run_next".to_string()
+    });
     assert!(
         actions.iter().any(|action| matches!(
             action,
@@ -462,4 +471,25 @@ fn a_followed_run_never_holds_back_the_next_occurrence() {
         )),
         "{actions:?}"
     );
+}
+
+#[test]
+fn a_later_turns_error_report_never_fails_a_done_run() {
+    // ADR 0017 fails only the turn after the instructions.
+    let error = "API Error: Your computer went to sleep mid-response.";
+    let errored = AgentActivity {
+        status: AgentStatus::Idle,
+        working_at_ms: Some(ms(8, 30)),
+        finished_at_ms: Some(ms(9, 0)),
+        program_reply: Some((error.into(), ms(9, 0))),
+        error_report: Some((error.into(), ms(9, 0))),
+        ..AgentActivity::default()
+    };
+    let done = ScheduleRun {
+        scheduled_for: Some("2026-11-06T09:00".into()),
+        ..done_run()
+    };
+    let later = line(done, agent(errored, false), None, &now(9, 1)).expect("a later turn");
+    assert_eq!(later.status, RunStatus::Done);
+    assert_eq!((later.reason, later.retry_pending), (None, false));
 }

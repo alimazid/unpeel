@@ -369,6 +369,17 @@ fn run_wire(run: &ScheduleRun) -> Value {
     if run.needs_attention() {
         wire["needsAttention"] = json!(true);
     }
+    // A Retry and a failed attempt awaiting one (#90, ADR 0017); absent on
+    // every other Run.
+    if let Some(retry_of) = &run.retry_of {
+        wire["retryOf"] = json!(retry_of);
+    }
+    if let Some(attempt) = run.attempt {
+        wire["attempt"] = json!(attempt);
+    }
+    if run.retry_pending {
+        wire["retryPending"] = json!(true);
+    }
     wire
 }
 

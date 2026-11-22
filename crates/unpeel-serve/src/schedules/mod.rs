@@ -8,9 +8,11 @@ pub mod follow;
 pub(crate) mod host;
 pub mod launch;
 pub mod notice;
+pub mod retry;
 pub mod runner;
 pub mod step;
 pub mod trigger;
+pub mod wake;
 
 pub use runner::{RunCatalog, Scheduler, SweepEvent};
 
