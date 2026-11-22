@@ -72,7 +72,7 @@ fn the_list_is_the_samples_answer() {
 fn run_history_is_the_samples_answer_newest_first() {
     let samples = samples();
     with_seeded_root(|state, root| {
-        for name in ["runs", "limitedRuns"] {
+        for name in ["runs", "limitedRuns", "retryRuns"] {
             let sample = &samples["responses"][name];
             let answer = runs_at(state, root, &query(&sample["query"]));
             assert_eq!(answer, Ok(sample["body"].clone()), "{name}");

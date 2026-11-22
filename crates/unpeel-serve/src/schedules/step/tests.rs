@@ -83,6 +83,9 @@ fn running(mut task: TaskState, observation: RunObservation) -> TaskState {
         prompted_at_ms: None,
         report: None,
         session_ended: false,
+        retry_of: None,
+        attempt: None,
+        retry_pending: false,
     });
     task.observation = observation;
     task
@@ -90,7 +93,7 @@ fn running(mut task: TaskState, observation: RunObservation) -> TaskState {
 
 fn run_step(tasks: &[TaskState], now: &Zoned) -> Vec<Action> {
     let mut next = 0;
-    step(tasks, now, &mut || {
+    step(tasks, now, &Timing::default(), &mut || {
         next += 1;
         format!("run_{next}")
     })
@@ -468,4 +471,83 @@ fn the_clock_publishes_the_next_run_and_the_last_result() {
     disabled.clock.next_occurrence_ms = Some(ms(6, 9, 0, 0));
     let clock = run_step(&[disabled], &now(6, 7, 0, 0));
     assert_eq!(saved(&clock)[0].next_occurrence, None);
+}
+
+// ── The wake gate (ADR 0016) ──
+
+/// A step at `at` by a Host that woke from a sleep at `woke`.
+fn step_awake_since(tasks: &[TaskState], at: &Zoned, woke: u64) -> Vec<Action> {
+    let timing = Timing {
+        awake_since_ms: Some(woke),
+        ..Timing::default()
+    };
+    let mut next = 0;
+    step(tasks, at, &timing, &mut || {
+        next += 1;
+        format!("run_{next}")
+    })
+}
+
+#[test]
+fn a_due_occurrence_waits_until_the_host_has_been_awake_a_minute() {
+    let task = fired_at(daily("09:00"), "2026-11-05T09:00");
+    let woke = ms(6, 9, 0, 30);
+    let held = step_awake_since(std::slice::from_ref(&task), &now(6, 9, 1, 29), woke);
+    assert!(started(&held).is_empty(), "{held:?}");
+    assert!(recorded(&held).is_empty(), "held, not skipped: {held:?}");
+    for clock in saved(&held) {
+        assert_eq!(
+            clock.last_occurrence.as_deref(),
+            Some("2026-11-05T09:00"),
+            "not recorded as fired"
+        );
+        assert_eq!(clock.next_occurrence.as_deref(), Some("2026-11-06T09:00"));
+    }
+
+    let opened = step_awake_since(&[task], &now(6, 9, 1, 30), woke);
+    let runs = started(&opened);
+    assert_eq!(runs.len(), 1, "{opened:?}");
+    assert_eq!(runs[0].scheduled_for.as_deref(), Some("2026-11-06T09:00"));
+    assert!(!runs[0].late, "1.5 minutes after its time is on time");
+    assert_eq!(
+        saved(&opened)[0].last_occurrence.as_deref(),
+        Some("2026-11-06T09:00")
+    );
+}
+
+#[test]
+fn a_held_occurrence_that_starts_past_two_minutes_is_late() {
+    let task = fired_at(daily("09:00"), "2026-11-05T09:00");
+    let woke = ms(6, 9, 5, 0);
+    assert!(started(&step_awake_since(
+        std::slice::from_ref(&task),
+        &now(6, 9, 5, 59),
+        woke
+    ))
+    .is_empty());
+    let actions = step_awake_since(&[task], &now(6, 9, 6, 0), woke);
+    assert!(started(&actions)[0].late);
+}
+
+#[test]
+fn run_now_is_never_held_by_the_wake_gate() {
+    let mut asked = fired_at(daily("09:00"), "2026-11-05T09:00");
+    asked.run_now = Some("run_asked".into());
+    let actions = step_awake_since(&[asked], &now(6, 9, 0, 10), ms(6, 9, 0, 5));
+    let runs = started(&actions);
+    assert_eq!(runs.len(), 1, "{actions:?}");
+    assert_eq!(runs[0].run_id, "run_asked");
+    assert!(
+        recorded(&actions).is_empty(),
+        "the due occurrence is held, not skipped behind it"
+    );
+}
+
+#[test]
+fn a_host_that_has_not_slept_since_it_started_fires_at_once() {
+    let actions = run_step(
+        &[fired_at(daily("09:00"), "2026-11-05T09:00")],
+        &now(6, 9, 0, 0),
+    );
+    assert_eq!(started(&actions).len(), 1);
 }

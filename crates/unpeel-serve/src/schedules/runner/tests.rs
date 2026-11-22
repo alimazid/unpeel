@@ -326,7 +326,7 @@ fn a_recorded_line_says_what_the_run_was_before_it() {
             vec![(RunStatus::Done, Some(RunStatus::Running))]
         );
         let line = events.iter().find_map(|event| match event {
-            SweepEvent::Recorded { run, .. } => Some(run.clone()),
+            SweepEvent::Recorded { run, .. } => Some(ScheduleRun::clone(run)),
             _ => None,
         });
         assert_eq!(
@@ -914,6 +914,9 @@ fn a_host_restart_while_a_run_starts_fails_it() {
             prompted_at_ms: None,
             report: None,
             session_ended: false,
+            retry_of: None,
+            attempt: None,
+            retry_pending: false,
         };
         store.append_run(&interrupted).unwrap();
         effects

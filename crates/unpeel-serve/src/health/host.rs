@@ -11,9 +11,11 @@ use super::Alert;
 use crate::schedules::trigger;
 use crate::sessions::{SessionRow, Status};
 
-/// The Host as a check sees it: `rows` are the worker's latest rescan.
-pub fn facts(rows: &[SessionRow], now: &Zoned) -> Facts {
+/// The Host as a check sees it: `rows` are the worker's latest rescan, and
+/// `wake_gate_opens_at_ms` when its scheduler's wake gate opened (ADR 0016).
+pub fn facts(rows: &[SessionRow], now: &Zoned, wake_gate_opens_at_ms: Option<u64>) -> Facts {
     Facts {
+        wake_gate_opens_at_ms,
         tasks: tasks(now),
         router: unpeel_core::supervision::router_id().map(|id| router(rows, id)),
         asking: rows

@@ -23,7 +23,9 @@ use super::agent_run::{self, AgentActivity, AgentObservation, AgentStatus, Deliv
 use super::clock;
 use super::follow;
 use super::launch;
-use super::step::{self, Action, LaunchPlan, RunObservation, TaskState};
+use super::retry;
+use super::step::{self, Action, LaunchPlan, RunObservation, TaskState, Timing};
+use super::wake::{self, ClockReading, WakeGate};
 
 /// A just-started Run's Session may not have published its manifest yet;
 /// until this long after its start a missing manifest means "launching".
@@ -99,7 +101,7 @@ pub enum SweepEvent {
     /// worker can tell a status entered from one recorded again.
     Recorded {
         schedule_id: String,
-        run: ScheduleRun,
+        run: Box<ScheduleRun>,
         previous: Option<RunStatus>,
     },
     /// The task's clock changed on disk (its next run, its latest Run), so
@@ -170,6 +172,12 @@ pub struct Scheduler {
     seen_working: HashSet<String>,
     /// Accepted Run now requests: task id → Run id.
     run_now: HashMap<String, String>,
+    /// When the Host last woke, from its clocks at each tick (ADR 0016).
+    wake: WakeGate,
+    /// The wake gate's minute and the Retry spacing, shortened on test
+    /// Hosts.
+    awake_ms: u64,
+    retry_spacing_ms: u64,
     /// The last warning per task, so a lasting problem warns once.
     warned: HashMap<String, String>,
     outcomes_tx: mpsc::Sender<HelperEvent>,
@@ -180,6 +188,8 @@ impl Default for Scheduler {
     fn default() -> Self {
         Self {
             working_timeout_ms: agent_run::working_timeout_ms(),
+            awake_ms: wake::awake_ms(),
+            retry_spacing_ms: retry::retry_spacing_ms(),
             ..Self::new(
                 unpeel_core::schedule_store::schedules_root(),
                 Arc::new(HostEffects),
@@ -201,9 +211,41 @@ impl Scheduler {
             working_timeout_ms: agent_run::WORKING_TIMEOUT_MS,
             seen_working: HashSet::new(),
             run_now: HashMap::new(),
+            wake: WakeGate::default(),
+            awake_ms: wake::AWAKE_MS,
+            retry_spacing_ms: retry::RETRY_SPACING_MS,
             warned: HashMap::new(),
             outcomes_tx,
             outcomes_rx,
+        }
+    }
+
+    /// This tick's clocks, for the wake gate (ADR 0016). Every tick, tasks
+    /// or not, so the first task added never sees a stale gap. A warning
+    /// when they would not read, the first time in a row.
+    pub fn observe_wake(&mut self, reading: Option<ClockReading>) -> Option<String> {
+        match reading {
+            Some(reading) => {
+                self.wake.observe(reading);
+                None
+            }
+            None => self.wake.missed_reading().then(|| {
+                "the Host's awake clock did not read; the wake gate stays as it was".into()
+            }),
+        }
+    }
+
+    /// When the wake gate opened (or opens) after the Host's last sleep;
+    /// `None` when it has not slept since it started (ADR 0016).
+    pub fn wake_gate_opens_at_ms(&self) -> Option<u64> {
+        self.timing().gate_opens_at_ms()
+    }
+
+    fn timing(&self) -> Timing {
+        Timing {
+            awake_since_ms: self.wake.awake_since_ms(),
+            awake_ms: self.awake_ms,
+            retry_spacing_ms: self.retry_spacing_ms,
         }
     }
 
@@ -290,7 +332,7 @@ impl Scheduler {
             .filter_map(|task| task.latest_run.as_ref())
             .map(|run| (run.run_id.clone(), run.status))
             .collect::<HashMap<_, _>>();
-        let actions = step::step(&tasks, now, &mut new_run_id);
+        let actions = step::step(&tasks, now, &self.timing(), &mut new_run_id);
         self.perform(actions, schedules, &before, hook_port, &mut events);
         events
     }
@@ -589,7 +631,7 @@ impl Scheduler {
             events.push(SweepEvent::Recorded {
                 previous: before.get(&run.run_id).copied(),
                 schedule_id: schedule_id.to_string(),
-                run,
+                run: Box::new(run),
             });
         }
         Ok(recorded)

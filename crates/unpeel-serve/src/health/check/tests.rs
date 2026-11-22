@@ -43,6 +43,9 @@ fn run(id: &str, status: RunStatus, started: Option<u64>, ended: Option<u64>) ->
         prompted_at_ms: None,
         report: None,
         session_ended: false,
+        retry_of: None,
+        attempt: None,
+        retry_pending: false,
     }
 }
 
@@ -671,5 +674,106 @@ fn a_check_drops_the_kept_notices_of_problems_that_cleared() {
             .collect::<Vec<_>>(),
         vec![None],
         "back up: its notice goes, the Run's own failure stays"
+    );
+}
+
+// ADR 0017: a failed attempt with a Retry pending; ADR 0016: the wake gate.
+
+fn attempt(id: &str, ended: u64, n: u32) -> ScheduleRun {
+    ScheduleRun {
+        attempt: (n > 1).then_some(n),
+        retry_of: (n > 1).then(|| format!("run_{}", n - 1)),
+        retry_pending: n < 3,
+        ..failed(id, ended, "API Error: Can't reach the API server")
+    }
+}
+
+#[test]
+fn a_failed_attempt_with_a_retry_pending_raises_no_alert_and_the_last_one_alerts_once() {
+    let first = attempt("run_1", T0 + MIN, 1);
+    let second = attempt("run_2", T0 + 7 * MIN, 2);
+    let state = checked_at(T0);
+    let (state, raised) = checks(&with_runs(vec![first.clone()]), state, &[T0 + 2 * MIN]);
+    assert!(raised.is_empty(), "{raised:?}");
+    let pending = with_runs(vec![first.clone(), second.clone()]);
+    let (state, raised) = checks(&pending, state, &[T0 + 8 * MIN]);
+    assert!(raised.is_empty(), "{raised:?}");
+
+    let last = attempt("run_3", T0 + 13 * MIN, 3);
+    let all = with_runs(vec![first, second, last]);
+    let (_, raised) = checks(&all, state, &[T0 + 14 * MIN, T0 + 20 * MIN]);
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert_eq!(raised[0].1.check, Check::RunFailed);
+    assert!(raised[0].1.text.contains("run_3"), "{}", raised[0].1.text);
+}
+
+#[test]
+fn a_retry_pending_line_neither_ends_nor_restarts_a_failure_episode() {
+    let old = failed("run_0", T0 + MIN, "exit 3");
+    let (state, raised) = checks(
+        &with_runs(vec![old.clone()]),
+        checked_at(T0),
+        &[T0 + 2 * MIN],
+    );
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    // The next occurrence fails on an error report three times running:
+    // still the same episode, so no new alert until a Run is done.
+    let runs = vec![
+        old,
+        attempt("run_1", T0 + 3 * MIN, 1),
+        attempt("run_2", T0 + 9 * MIN, 2),
+        attempt("run_3", T0 + 15 * MIN, 3),
+    ];
+    let (_, raised) = checks(
+        &with_runs(runs[..2].to_vec()),
+        state.clone(),
+        &[T0 + 4 * MIN],
+    );
+    assert!(raised.is_empty(), "{raised:?}");
+    let (_, raised) = checks(&with_runs(runs), state, &[T0 + 16 * MIN]);
+    assert!(raised.is_empty(), "{raised:?}");
+}
+
+#[test]
+fn a_dropped_retry_alerts_nothing() {
+    let pending = attempt("run_1", T0 + MIN, 1);
+    let newer = ScheduleRun {
+        exit_code: Some(0),
+        ..run(
+            "run_2",
+            RunStatus::Done,
+            Some(T0 + 24 * 60 * MIN),
+            Some(T0 + 24 * 60 * MIN + MIN),
+        )
+    };
+    let times = [T0 + 2 * MIN, T0 + 24 * 60 * MIN + 2 * MIN];
+    let (_, raised) = checks(&with_runs(vec![pending, newer]), checked_at(T0), &times);
+    assert!(raised.is_empty(), "{raised:?}");
+}
+
+#[test]
+fn an_occurrence_held_by_the_wake_gate_is_no_missed_fire_until_ten_minutes_after_it_opens() {
+    // Due at T0; the Host woke at T0 + 30 min, so the gate opened a minute later.
+    let opened = T0 + 31 * MIN;
+    let held = Facts {
+        wake_gate_opens_at_ms: Some(opened),
+        ..due_at(T0)
+    };
+    let (state, raised) = checks(
+        &held,
+        HealthState::default(),
+        &[T0 + 20 * MIN, T0 + 30 * MIN],
+    );
+    assert!(raised.is_empty(), "{raised:?}");
+    let (state, raised) = checks(&held, state, &[opened + 10 * MIN - 1]);
+    assert!(raised.is_empty(), "{raised:?}");
+    let (_, raised) = checks(&held, state, &[opened + 10 * MIN]);
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert_eq!(raised[0].1.check, Check::MissedFire);
+    assert_eq!(raised[0].1.since, opened);
+    assert!(
+        raised[0].1.text.contains("2026-11-10T09:00 (41 min ago)"),
+        "{}",
+        raised[0].1.text
     );
 }

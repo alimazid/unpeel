@@ -382,6 +382,9 @@ mod tests {
             prompted_at_ms: None,
             report: None,
             session_ended: false,
+            retry_of: None,
+            attempt: None,
+            retry_pending: false,
         }
     }
 

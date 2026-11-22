@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::schedules::clock;
-use crate::schedules::step::{step, Action, LaunchPlan, RunKind, TaskState};
+use crate::schedules::step::{step, Action, LaunchPlan, RunKind, TaskState, Timing};
 use jiff::civil::date;
 use jiff::tz::{self, TimeZone};
 use jiff::Zoned;
@@ -89,6 +89,9 @@ fn run_in(phase: RunPhase, status: RunStatus) -> ScheduleRun {
         prompted_at_ms: prompted.then(prompted_at),
         report: None,
         session_ended: false,
+        retry_of: None,
+        attempt: None,
+        retry_pending: false,
     }
 }
 
@@ -118,7 +121,9 @@ fn status(status: AgentStatus) -> AgentActivity {
 
 /// The Run line one step at `at` records, if any.
 fn next_line(task: TaskState, at: &Zoned) -> Option<ScheduleRun> {
-    let actions = step(&[task], at, &mut || "run_new".to_string());
+    let actions = step(&[task], at, &Timing::default(), &mut || {
+        "run_new".to_string()
+    });
     let mut lines = actions.into_iter().filter_map(|action| match action {
         Action::Record { run, .. } => Some(run),
         _ => None,
@@ -144,7 +149,9 @@ fn follow(
 fn an_agent_run_starts_launching_then_waits_for_the_agent() {
     let mut asked = agent_task();
     asked.run_now = Some("run_asked".into());
-    let actions = step(&[asked], &now(0, 0), &mut || "unused".into());
+    let actions = step(&[asked], &now(0, 0), &Timing::default(), &mut || {
+        "unused".into()
+    });
     let started = actions
         .iter()
         .find_map(|action| match action {
@@ -263,6 +270,7 @@ fn a_turn_finished_between_two_scans_is_done_from_the_programs_record() {
         finished_at_ms: Some(ms(1, 0) + 700),
         program_reply: Some(("Briefing sent".into(), ms(1, 0) + 700)),
         hook_reply: Some(("an older reply".into(), ms(0, 30))),
+        error_report: None,
     };
     let done = follow(RunPhase::Prompted, RunStatus::Running, fast, &now(1, 1)).expect("done");
     assert_eq!(done.status, RunStatus::Done);
@@ -455,7 +463,9 @@ fn a_run_that_needs_you_skips_the_next_occurrence() {
         time: "09:30".into(),
     };
     blocked.clock.last_occurrence = Some("2026-11-05T09:30".into());
-    let actions = step(&[blocked], &now(30, 0), &mut || "run_due".to_string());
+    let actions = step(&[blocked], &now(30, 0), &Timing::default(), &mut || {
+        "run_due".to_string()
+    });
     assert!(!actions
         .iter()
         .any(|action| matches!(action, Action::Start { .. })));
@@ -475,7 +485,9 @@ fn a_run_that_needs_you_skips_the_next_occurrence() {
 fn an_agent_preset_task_without_instructions_is_done_once_its_agent_is_ready() {
     let mut asked = bare_agent_task();
     asked.run_now = Some("run_bare".into());
-    let actions = step(&[asked], &now(0, 0), &mut || "unused".into());
+    let actions = step(&[asked], &now(0, 0), &Timing::default(), &mut || {
+        "unused".into()
+    });
     let started = actions
         .iter()
         .find_map(|action| match action {
@@ -648,4 +660,82 @@ fn a_rows_program_record_and_hook_reply_carry_the_turns_evidence() {
     let activity = AgentActivity::from_row(&idle, None, None);
     assert_eq!(activity.program_reply, None);
     assert_eq!(activity.finished_at_ms, Some(900));
+}
+
+// ── An agent's error report (ADR 0017) ──
+
+const API_ERROR: &str = "API Error: Can't reach the API server (ENOTFOUND)";
+
+/// The program reported `error` with [`API_ERROR`] at `at` and is idle.
+fn errored(at: u64) -> AgentActivity {
+    AgentActivity {
+        status: AgentStatus::Idle,
+        working_at_ms: Some(at - 500),
+        finished_at_ms: Some(at),
+        program_reply: Some((API_ERROR.into(), at)),
+        error_report: Some((API_ERROR.into(), at)),
+        ..AgentActivity::default()
+    }
+}
+
+#[test]
+fn an_error_report_after_the_paste_fails_the_run_with_its_message() {
+    for (phase, status) in [
+        (RunPhase::Prompted, RunStatus::Running),
+        (RunPhase::Working, RunStatus::Running),
+        (RunPhase::Working, RunStatus::NeedsYou),
+    ] {
+        let line = follow(phase, status, errored(ms(1, 30)), &now(1, 31)).expect("a line");
+        assert_eq!(line.status, RunStatus::Failed, "{phase:?} {status:?}");
+        assert_eq!(line.reason.as_deref(), Some(API_ERROR));
+        assert_eq!(line.ended_at_ms, Some(ms(1, 31)));
+    }
+}
+
+#[test]
+fn an_error_report_from_before_the_paste_does_not_fail_the_run() {
+    let stale = AgentActivity {
+        hook_reply: Some(("Briefing sent".into(), ms(2, 0))),
+        finished_at_ms: Some(ms(2, 0)),
+        ..errored(ms(0, 50))
+    };
+    let done = follow(RunPhase::Working, RunStatus::Running, stale, &now(2, 1)).expect("done");
+    assert_eq!(done.status, RunStatus::Done);
+    assert_eq!(done.snippet.as_deref(), Some("Briefing sent"));
+}
+
+#[test]
+fn a_rows_error_report_carries_its_message_and_time() {
+    use crate::sessions::{Status, StatusSource};
+    let mut failed = row(Status::Idle, StatusSource::Program);
+    failed.program_status = Some(
+        serde_json::from_value(serde_json::json!({
+            "state": "error", "msg": API_ERROR, "changed_at": 900,
+            "last_non_idle_at": 900, "last_finished_at": 900, "finished_edges": 1
+        }))
+        .unwrap(),
+    );
+    let activity = AgentActivity::from_row(&failed, None, None);
+    assert_eq!(activity.error_report, Some((API_ERROR.into(), 900)));
+    assert_eq!(
+        activity.status,
+        AgentStatus::Idle,
+        "the Session still shows idle"
+    );
+
+    // A done report is no error, and a stopped Session reports nothing.
+    let mut done = failed.clone();
+    if let Some(program) = &mut done.program_status {
+        program.state = unpeel_core::program_status::ProgramState::Done;
+    }
+    assert_eq!(
+        AgentActivity::from_row(&done, None, None).error_report,
+        None
+    );
+    let mut stopped = failed;
+    stopped.running = false;
+    assert_eq!(
+        AgentActivity::from_row(&stopped, None, None).error_report,
+        None
+    );
 }

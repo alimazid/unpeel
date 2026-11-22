@@ -327,7 +327,9 @@ never hides it) and `GET
 /mobile/schedules/runs?scheduleID=<id>[&limit=<n>]` (`schedule.runs`: the
 history, newest first; a Run carries `report: {status, summary, atMs}`
 once its own Session reported and `needsAttention: true` while that report
-is blocked and the Run has not failed, #81, additive). Both read the disk,
+is blocked and the Run has not failed, #81, additive; a Retry carries
+`retryOf` and `attempt`, and a failed attempt awaiting one `retryPending:
+true`, #90, additive). Both read the disk,
 never the scheduler: definitions from `app-state.json`, the next run from
 the `clock.json` the worker publishes and the Runs from `runs.jsonl`.
 Bootstrap's `schedulesRevision` moves whenever either route would answer
@@ -412,6 +414,48 @@ task left (`Scheduler::needs_sweep`), so that outcome is handled on the next
 rescan, never when some later task is created. Deleting a task stops none of
 its Run Sessions by itself.
 
+**The wake gate** ([ADR 0016](../adr/0016-a-run-starts-only-after-a-minute-awake.md),
+#90). The scheduler starts an occurrence's Run, or a Retry, only once the
+Host has been awake for `wake::AWAKE_MS` (60 s) in a row since its last
+sleep; Run now is never held. On battery a sleeping Mac dark-wakes for
+seconds at a time, and a Run started there finds no network or freezes
+mid-turn. At each sweep the worker reads the wall clock and a clock that
+stops during sleep (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on
+Linux, read by name through `libc::clock_gettime`), and a wall clock that
+got more than `SLEEP_TOLERANCE_MS` (5 s) ahead between two sweeps is a
+sleep (`schedules::wake`). A late tick moves both clocks together, so it is
+never one; a Host start is not a wake. A held occurrence is never skipped
+for being held: its clock does not record it as fired, the next run it
+publishes stays the held one, and it starts when the gate opens, marked
+late by the usual rule.
+
+**Retries** ([ADR 0017](../adr/0017-an-agents-error-report-fails-its-run-and-the-host-retries-it.md),
+#90). An agent Run in progress whose program reports `error` (OSC 7501)
+for the turn after its instructions ends `failed`, with the program's
+message as its `reason`, read at the finished edge from the same row
+(`AgentActivity::error_report`); the Session itself still shows idle. A
+done Run the Host still follows is unaffected by later turns' errors. A
+Run of an occurrence that failed this way has `retry_pending` and a
+snippet saying `Retry pending (attempt n of 3 failed): <message>`; the
+last of `retry::MAX_ATTEMPTS` (3) says `No retry left …`, and a Run now
+gets no Retry. The Retry is a new Run with the same `scheduled_for`, its
+line naming the Run it retries (`retry_of`) and its `attempt`, never
+`late` (lateness is when the occurrence first started), in a new
+Session, which stops the failed attempt's as a Superseded Run (its output
+is kept). It starts once the failed attempt has been over for
+`retry::RETRY_SPACING_MS` (5 minutes) and the wake gate is open, while that
+attempt is still the task's latest Run and the task is on (a Once task,
+which switches itself off when it fires, uses its attempts anyway). The
+next occurrence or a Run now goes ahead instead and drops it, never both,
+and so does a clock restarted since the attempt failed (Resume, a new
+Trigger): an occurrence before the restart never fires, nor its Retry;
+an occurrence due while a Retry is in progress is skipped as usual. The
+pending Retry is derived from the Run log, so it survives a restart, and
+old lines are never rewritten. A failed line with a Retry pending raises no
+Run notice and no health-check alert. Test Hosts (`UNPEEL_TEST=1`) may
+shorten the awake minute and the spacing with `UNPEEL_SCHEDULE_AWAKE_MS`
+and `UNPEEL_SCHEDULE_RETRY_SPACING_MS`.
+
 ### Health check (fork-only, #84)
 
 `crate::health` runs in the workspace worker once per rescan when due:
@@ -420,8 +464,8 @@ keeps the pace), after the scheduler's sweep and the supervisor's step, so a
 Trigger that fired this tick has already moved its next run. No LLM
 ([ADR 0015](../adr/0015-the-host-health-check-alerts-once-per-episode.md)). It
 reads the task definitions, each task's `clock.json` and `runs.jsonl`, the
-rows of the last rescan, the Router mark and its Inbox
-(`health/host.rs`), and the rules are pure (`health/check.rs`, injected
+rows of the last rescan, when the scheduler's wake gate opened, the Router
+mark and its Inbox (`health/host.rs`), and the rules are pure (`health/check.rs`, injected
 time):
 
 1. **Failed or skipped.** A task whose newest finished Run (in log order:
@@ -429,7 +473,10 @@ time):
    `failed_to_start`, or whose newest Run is a `skipped` one with no Run
    started since. Only a line recorded after the last check is news, so
    history never alerts. One alert per task episode: again only after a Run
-   of it is done (failed) or starts (skipped).
+   of it is done (failed) or starts (skipped). A failed attempt with a
+   Retry pending is no outcome yet (#90): its last attempt, or the newer
+   Run that dropped the Retry, speaks for the task, so a dropped Retry
+   alerts nothing.
 2. **Waiting.** The task's Run in progress is `needs_you` or its Session
    row asks, for `RUN_WAITING_MS` (30 minutes) counted from when a check
    first saw it so (the Run line has no such time); or any Run of it
@@ -441,7 +488,9 @@ time):
    (`trigger::published_next_run`) passed `MISSED_FIRE_MS` (10 minutes) ago:
    the scheduler moves it on whenever it fires or skips an occurrence, so a
    next run that stays in the past means nothing started (a Run log that
-   will not read, a clock that will not save).
+   will not read, a clock that will not save). An occurrence the wake gate
+   holds is not missed: the limit counts from the later of its due time and
+   when the gate last opened (`Facts::wake_gate_opens_at_ms`).
 4. **Router down.** A Router mark whose Session is not running.
 5. **Inbox undelivered.** A delivery due in the Router's Inbox for
    `INBOX_UNDELIVERED_MS` (15 minutes): due from the oldest wake item's queue

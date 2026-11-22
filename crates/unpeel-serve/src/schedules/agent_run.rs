@@ -23,6 +23,7 @@
 //! A Session's default "idle" (a source that has said nothing) is never an
 //! edge: only a status from a tier that spoke counts.
 
+use unpeel_core::program_status::ProgramState;
 use unpeel_core::schedules::{RunPhase, RunStatus, ScheduleRun};
 
 use super::step::RunObservation;
@@ -48,6 +49,9 @@ fn working_timeout_from(test_host: Option<&str>, override_ms: Option<&str>) -> u
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(WORKING_TIMEOUT_MS)
 }
+
+/// The reason of a Run whose agent reported `error` without a message.
+const NO_ERROR_MESSAGE: &str = "the agent reported an error";
 
 /// What an agent Run's Session shows, once it is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +101,9 @@ pub struct AgentActivity {
     pub program_reply: Option<(String, u64)>,
     /// The last Stop hook's final reply, with when the Host received it.
     pub hook_reply: Option<(String, u64)>,
+    /// The program's `error` report, while it is the program's latest
+    /// state: its message, with the report's ms (ADR 0017).
+    pub error_report: Option<(String, u64)>,
 }
 
 impl AgentActivity {
@@ -128,6 +135,15 @@ impl AgentActivity {
                 .filter(|program| program.state.is_finished())
                 .and_then(|program| Some((program.msg.clone()?, program.last_finished_at?))),
             hook_reply: hook_reply.map(|(text, at)| (text.to_owned(), at)),
+            error_report: program
+                .filter(|program| program.state == ProgramState::Error)
+                .and_then(|program| {
+                    let message = program
+                        .msg
+                        .clone()
+                        .unwrap_or_else(|| NO_ERROR_MESSAGE.into());
+                    Some((message, program.last_finished_at?))
+                }),
         }
     }
 }
@@ -229,6 +245,20 @@ fn follow(run: &ScheduleRun, agent: &AgentObservation, now_ms: u64) -> Option<Sc
         || since_paste(activity.working_at_ms)
         || finished;
     if worked && (finished || activity.status == AgentStatus::Idle) {
+        // The turn ended on the program's error report (ADR 0017), read
+        // from the row the edge came from: the Session still shows idle.
+        let error = activity
+            .error_report
+            .as_ref()
+            .filter(|(_, at)| *at >= prompted_at);
+        if let Some((message, _)) = error {
+            let failed = ScheduleRun {
+                snippet: reply_since(activity, prompted_at),
+                phase: Some(RunPhase::Working),
+                ..ended(run, RunStatus::Failed, None, Some(message.clone()), now_ms)
+            };
+            return Some(super::retry::on_error_report(failed, message));
+        }
         return Some(ScheduleRun {
             snippet: reply_since(activity, prompted_at),
             phase: Some(RunPhase::Working),
