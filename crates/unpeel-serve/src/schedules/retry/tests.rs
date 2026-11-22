@@ -258,6 +258,10 @@ fn a_retry_starts_five_minutes_after_the_failed_attempt_ended() {
     assert_eq!(retry.session_id, None, "the worker starts a new Session");
     assert!(!retry.retry_pending);
     assert!(
+        !retry.late,
+        "lateness is the occurrence's first start; a Retry is never late"
+    );
+    assert!(
         recorded(&actions).is_empty(),
         "the failed line is never rewritten"
     );

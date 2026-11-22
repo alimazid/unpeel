@@ -439,7 +439,8 @@ Run of an occurrence that failed this way has `retry_pending` and a
 snippet saying `Retry pending (attempt n of 3 failed): <message>`; the
 last of `retry::MAX_ATTEMPTS` (3) says `No retry left …`, and a Run now
 gets no Retry. The Retry is a new Run with the same `scheduled_for`, its
-line naming the Run it retries (`retry_of`) and its `attempt`, in a new
+line naming the Run it retries (`retry_of`) and its `attempt`, never
+`late` (lateness is when the occurrence first started), in a new
 Session, which stops the failed attempt's as a Superseded Run (its output
 is kept). It starts once the failed attempt has been over for
 `retry::RETRY_SPACING_MS` (5 minutes) and the wake gate is open, while that

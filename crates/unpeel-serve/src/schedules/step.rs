@@ -264,12 +264,12 @@ fn step_task(
         .filter(|line| latest.id.as_deref() == Some(line.run_id.as_str()))
         .and_then(|line| retry::due(task, &line, timing, now_ms));
     if let Some(retry) = retry {
-        let late = clock::parse_datetime(&retry.scheduled_for)
-            .is_some_and(|occurrence| started_late(occurrence, now));
+        // Lateness is when the occurrence first started: a Retry, always
+        // minutes after it, is never late.
         let start = RunStart {
             retry_of: Some(retry.retry_of),
             attempt: Some(retry.attempt),
-            ..RunStart::new(new_run_id(), Some(retry.scheduled_for), late)
+            ..RunStart::new(new_run_id(), Some(retry.scheduled_for), false)
         };
         runs.push(skip_or_launch(task, &mut latest, start, now_ms));
     }
