@@ -1,6 +1,6 @@
 # Scheduled Tasks fire in the Host, so they run with the app closed
 
-**Status:** accepted (2026-11-05)
+**Status:** accepted (2026-11-05); refined by [ADR 0016](0016-a-run-starts-only-after-a-minute-awake.md)
 
 ## Context
 
