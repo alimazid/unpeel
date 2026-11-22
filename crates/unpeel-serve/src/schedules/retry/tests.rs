@@ -327,6 +327,42 @@ fn a_paused_task_starts_no_retry_but_a_once_task_uses_its_attempts() {
     );
 }
 
+#[test]
+fn a_clock_restarted_after_the_failure_drops_the_retry() {
+    // Resume, or a new Trigger, restarts the clock: an occurrence before it
+    // never fires, so neither does its Retry.
+    let failed_at = ms(6, 9, 1, 0);
+    let mut resumed = with_latest(
+        daily("09:00", "2026-11-06T09:00"),
+        failed("2026-11-06T09:00", failed_at, None),
+        RunObservation::Idle,
+    );
+    resumed.schedule.clock_reset_at_ms = Some(ms(6, 9, 3, 0));
+    assert!(started(&step_at(&resumed, &now(6, 9, 10, 0), None)).is_empty());
+
+    // A clock restarted before the attempt failed changes nothing.
+    resumed.schedule.clock_reset_at_ms = Some(ms(6, 8, 30, 0));
+    assert_eq!(
+        started(&step_at(&resumed, &now(6, 9, 10, 0), None))[0].attempt,
+        Some(2)
+    );
+}
+
+#[test]
+fn a_failed_attempts_line_is_final_whatever_its_session_does_next() {
+    let line = failed("2026-11-06T09:00", ms(6, 9, 1, 0), None);
+    let later = agent(AgentActivity {
+        status: AgentStatus::Idle,
+        working_at_ms: Some(ms(6, 9, 2, 0)),
+        finished_at_ms: Some(ms(6, 9, 2, 30)),
+        program_reply: Some(("Done after all.".into(), ms(6, 9, 2, 30))),
+        ..AgentActivity::default()
+    });
+    let task = with_latest(daily("09:00", "2026-11-06T09:00"), line, later);
+    let actions = step_at(&task, &now(6, 9, 3, 0), None);
+    assert!(recorded(&actions).is_empty(), "{actions:?}");
+}
+
 // ── A newer Run drops the Retry ──
 
 #[test]
@@ -416,9 +452,20 @@ fn an_occurrence_held_across_a_sleep_starts_when_the_gate_opens_and_drops_the_re
     let line = recorded(&actions)[0].clone();
     assert_eq!((line.status, line.retry_pending), (RunStatus::Failed, true));
 
-    // A minute later the gate opens: the occurrence starts, the Retry is dropped.
+    // A minute later the gate opens: the occurrence starts and the Retry,
+    // due too at a one-minute spacing, is dropped.
     let open = with_latest(earlier, line, RunObservation::Idle);
-    let actions = step_at(&open, &now(19, 17, 13, 14), Some(woke));
+    let timing = Timing {
+        awake_since_ms: Some(woke),
+        retry_spacing_ms: 60_000,
+        ..Timing::default()
+    };
+    let actions = step(
+        std::slice::from_ref(&open),
+        &now(19, 17, 13, 14),
+        &timing,
+        &mut || "run_new".into(),
+    );
     let runs = started(&actions);
     assert_eq!(runs.len(), 1, "{actions:?}");
     assert_eq!(runs[0].scheduled_for.as_deref(), Some("2026-11-19T17:00"));

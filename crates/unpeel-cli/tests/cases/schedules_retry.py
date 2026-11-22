@@ -13,7 +13,10 @@ its second. A Once task fires on its own a few seconds out:
   even though the Once task switched itself off when it fired; it ends
   `done` with the agent's reply;
 * the Retry's Session stops the failed attempt's (a Superseded Run), and
-  `list_schedule_runs` shows both Runs with the new fields.
+  `list_schedule_runs` shows both Runs with the new fields;
+* a second task whose agent errors every time gets exactly 3 attempts: the
+  last one's snippet says no Retry is left, and `list_schedule_runs` shows
+  it with no Retry pending.
 """
 
 import datetime
@@ -37,18 +40,18 @@ RETRY_SPACING_MS = 2_000
 
 FAKE_AGENT = r'''
 import base64, os, termios, time, tty
-QUIT, HOME, ERROR, REPLY = %(quit)r, %(home)r, %(error)r, %(reply)r
+QUIT, HOME, ERROR, REPLY, KIND = %(quit)r, %(home)r, %(error)r, %(reply)r, %(kind)r
 tty.setraw(0, termios.TCSANOW)
 def status(state, msg=None):
     pairs = "state=" + state + ":app=fake"
     if msg:
         pairs += ":msg=" + base64.b64encode(msg.encode()).decode()
     os.write(1, ("\x1b]7501;" + pairs + "\x1b\\").encode())
-launches = os.path.join(HOME, "fake-agent-launches")
+launches = os.path.join(HOME, KIND + "-launches")
 with open(launches, "a") as handle:
     handle.write(os.environ.get("UNPEEL_SESSION_ID", "unknown") + "\n")
 with open(launches) as handle:
-    first = len(handle.read().split()) == 1
+    fails = KIND == "hopeless" or len(handle.read().split()) == 1
 os.write(1, b"\x1b[?2004h")
 os.write(1, b"HOOK_FIXTURE_PROCESS_STARTED\r\n")
 time.sleep(2)
@@ -64,7 +67,7 @@ while True:
         prompted = True
         status("working", "Working on it")
         time.sleep(1.5)
-        if first:
+        if fails:
             status("error", ERROR)
         else:
             status("done", REPLY)
@@ -89,12 +92,13 @@ def stored(moment):
     return text[:-3] if text.endswith(":00") else text
 
 
-def write_fake(home):
-    path = home.path("agents", "flaky", "claude")
+def write_fake(home, kind):
+    """`flaky` errors on its first launch only; `hopeless` on every one."""
+    path = home.path("agents", kind, "claude")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as handle:
         handle.write(f"#!{sys.executable}\n" + FAKE_AGENT % {
-            "quit": QUIT, "home": home.root, "error": ERROR, "reply": REPLY})
+            "quit": QUIT, "home": home.root, "error": ERROR, "reply": REPLY, "kind": kind})
     os.chmod(path, 0o755)
     return path
 
@@ -167,13 +171,17 @@ def check_superseded(case, service, home, failed):
                bool(stopped), json.dumps(home.manifests().get(session_id, {}).get("state")))
 
 
-def check_listed(case, home, task_id, failed, retry, caller):
+def listed_runs(home, task_id, caller):
     listed = cli(home, "mcp", "workspace", "list_schedule_runs", f"schedule_id={task_id}",
                  env={"UNPEEL_SESSION_ID": caller})
     try:
-        runs = json.loads(listed.stdout).get("runs", [])
+        return listed, json.loads(listed.stdout).get("runs", [])
     except ValueError:
-        runs = []
+        return listed, []
+
+
+def check_listed(case, home, task_id, failed, retry, caller):
+    listed, runs = listed_runs(home, task_id, caller)
     rows = {row.get("runID"): row for row in runs}
     first = rows.get(failed.get("run_id"), {})
     second = rows.get(retry.get("run_id"), {})
@@ -188,11 +196,53 @@ def check_listed(case, home, task_id, failed, retry, caller):
                detail(listed))
 
 
+def add_once(home, name, preset):
+    at = local_now() + datetime.timedelta(seconds=8)
+    added = cli(home, "schedules", "add", name, "--project", "p", "--preset", preset,
+                "--once", at.strftime("%Y-%m-%dT%H:%M:%S"),
+                "--instructions", "write the nightly report")
+    return at, added
+
+
+def check_attempt_cap(case, service, home, task_id, caller):
+    entries = wait_history(service, home, task_id,
+                           lambda found: any(entry.get("attempt") == 3
+                                             and entry.get("status") == "failed"
+                                             for entry in found),
+                           timeout=90)
+    service.read_for(4)
+    entries = history(home, task_id)
+    by_attempt = {entry.get("attempt") or 1: entry for entry in entries}
+    case.check("hopeless: an occurrence gets exactly 3 attempts, each failed on the error report",
+               len(entries) == 3 and sorted(by_attempt) == [1, 2, 3]
+               and all(entry.get("status") == "failed" and entry.get("reason") == ERROR
+                       for entry in entries),
+               json.dumps(entries)[-900:])
+    second, last = by_attempt.get(2, {}), by_attempt.get(3, {})
+    case.check("hopeless: each Retry names the attempt before it",
+               second.get("retry_of") == by_attempt.get(1, {}).get("run_id")
+               and last.get("retry_of") == second.get("run_id"),
+               json.dumps(entries)[-900:])
+    case.check("hopeless: the second says a Retry is pending, the last that none is left",
+               second.get("retry_pending") is True
+               and second.get("snippet") == f"Retry pending (attempt 2 of 3 failed): {ERROR}"
+               and "retry_pending" not in last
+               and last.get("snippet") == f"No retry left (attempt 3 of 3 failed): {ERROR}",
+               json.dumps([second, last]))
+    listed, runs = listed_runs(home, task_id, caller)
+    row = next((row for row in runs if row.get("runID") == last.get("run_id")), {})
+    case.check("hopeless: list_schedule_runs shows the last attempt with no Retry pending",
+               row.get("status") == "failed" and row.get("attempt") == 3
+               and row.get("snippet") == last.get("snippet") and "retryPending" not in row,
+               detail(listed))
+
+
 def body(case):
     home = case.home
     home.project("p", "retry", home.root)
     home.preset(label="cat", command="cat", preset_id="cat")
-    home.preset(label="flaky", command=write_fake(home), preset_id="flaky")
+    for kind in ("flaky", "hopeless"):
+        home.preset(label=kind, command=write_fake(home, kind), preset_id=kind)
     service = case.serve(env={
         "HOME": home.root, "SHELL": "/bin/bash", "TZ": ZONE,
         "UNPEEL_SCHEDULE_RETRY_SPACING_MS": str(RETRY_SPACING_MS),
@@ -205,10 +255,7 @@ def body(case):
         if not case.check("a Session to read the history from starts", bool(callers),
                           detail(launched)):
             return
-        at = local_now() + datetime.timedelta(seconds=8)
-        added = cli(home, "schedules", "add", "Nightly", "--project", "p", "--preset", "flaky",
-                    "--once", at.strftime("%Y-%m-%dT%H:%M:%S"),
-                    "--instructions", "write the nightly report")
+        at, added = add_once(home, "Nightly", "flaky")
         task_id = added.stdout.strip()
         if not case.check("the Once task is added", task_id.startswith("sch_"), detail(added)):
             return
@@ -226,6 +273,10 @@ def body(case):
         task = next((t for t in home.state().get("schedules", []) if t.get("id") == task_id), {})
         case.check("the Once task switched itself off when it fired",
                    task.get("enabled") is False, json.dumps(task))
+        _, added = add_once(home, "Hopeless", "hopeless")
+        hopeless = added.stdout.strip()
+        if case.check("the hopeless task is added", hopeless.startswith("sch_"), detail(added)):
+            check_attempt_cap(case, service, home, hopeless, callers[0])
     finally:
         for session_id in list(home.manifests()):
             try:

@@ -445,7 +445,9 @@ is kept). It starts once the failed attempt has been over for
 `retry::RETRY_SPACING_MS` (5 minutes) and the wake gate is open, while that
 attempt is still the task's latest Run and the task is on (a Once task,
 which switches itself off when it fires, uses its attempts anyway). The
-next occurrence or a Run now goes ahead instead and drops it, never both;
+next occurrence or a Run now goes ahead instead and drops it, never both,
+and so does a clock restarted since the attempt failed (Resume, a new
+Trigger): an occurrence before the restart never fires, nor its Retry;
 an occurrence due while a Retry is in progress is skipped as usual. The
 pending Retry is derived from the Run log, so it survives a restart, and
 old lines are never rewritten. A failed line with a Retry pending raises no
@@ -461,8 +463,8 @@ keeps the pace), after the scheduler's sweep and the supervisor's step, so a
 Trigger that fired this tick has already moved its next run. No LLM
 ([ADR 0015](../adr/0015-the-host-health-check-alerts-once-per-episode.md)). It
 reads the task definitions, each task's `clock.json` and `runs.jsonl`, the
-rows of the last rescan, the Router mark and its Inbox
-(`health/host.rs`), and the rules are pure (`health/check.rs`, injected
+rows of the last rescan, when the scheduler's wake gate opened, the Router
+mark and its Inbox (`health/host.rs`), and the rules are pure (`health/check.rs`, injected
 time):
 
 1. **Failed or skipped.** A task whose newest finished Run (in log order:

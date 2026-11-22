@@ -9,7 +9,9 @@
 //! is open (ADR 0016), while that attempt is still the task's latest Run
 //! and the task is on: the next occurrence, or a Run now, goes ahead
 //! instead, never both. A Once task switches itself off when it fires, so
-//! it uses its attempts anyway. Error messages are never parsed: any
+//! it uses its attempts anyway. A clock restarted since the attempt failed
+//! (Resume, a new Trigger) drops the Retry: an occurrence before the
+//! restart never fires, so neither does its Retry. Error messages are never parsed: any
 //! program-reported error is retried, at most [`MAX_ATTEMPTS`] attempts.
 //! A Run now that fails this way gets no Retry.
 
@@ -70,11 +72,15 @@ pub fn due(task: &TaskState, latest: &ScheduleRun, timing: &Timing, now_ms: u64)
         return None;
     }
     let scheduled_for = latest.scheduled_for.clone()?;
+    let ended = latest.ended_at_ms?;
+    let restarted = task
+        .schedule
+        .clock_reset_at_ms
+        .is_some_and(|reset| reset >= ended);
     let once = Trigger::parse(&task.schedule.trigger).is_some_and(Trigger::is_once);
-    let spaced = latest
-        .ended_at_ms
-        .is_some_and(|ended| now_ms >= ended.saturating_add(timing.retry_spacing_ms));
-    (spaced && timing.gate_open(now_ms) && (task.schedule.enabled || once)).then(|| Retry {
+    let on = task.schedule.enabled || once;
+    let spaced = now_ms >= ended.saturating_add(timing.retry_spacing_ms);
+    (spaced && on && !restarted && timing.gate_open(now_ms)).then(|| Retry {
         retry_of: latest.run_id.clone(),
         attempt: latest.attempt.unwrap_or(1) + 1,
         scheduled_for,
