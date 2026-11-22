@@ -27,8 +27,9 @@ and a task's own report never arrived (#90).
   2 Retries. A Retry starts at least 5 minutes after the previous attempt
   ended, and only after the Host has been awake for a minute (ADR 0016).
   Any program-reported error is retried. Provider messages are not
-  parsed, so an error a Retry can't fix just uses up its attempts. When
-  the task's next occurrence comes due, it runs instead of a pending
+  parsed, so an error a Retry can't fix just uses up its attempts. A
+  Retry starts only while the failed attempt is still the task's latest
+  Run: the next occurrence, or a Run now, goes ahead instead of a pending
   Retry, never both.
 - **No network probe.** "The network is back" means the wake rule and the
   spacing above. The Retry's own outcome is the probe.
