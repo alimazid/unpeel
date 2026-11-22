@@ -104,11 +104,20 @@ _Avoid_: AI preset, agent command
 **Run**:
 One time a Scheduled Task came due and what came of it: done, needs you,
 failed to start, failed, or skipped, and "late" when it started well after
-its time. Most Runs have a Session; a skipped or failed-before-launch Run
-does not. An agent Run is done at its first idle, then keeps following its
-Session: its end and reply move with each later turn, and the Session's
-last report rides on it (a blocked one needs you; a done one is final).
+its time. A Run starts only once the Host has been awake a minute. Most
+Runs have a Session; a skipped or failed-before-launch Run does not. An
+agent Run is done at its first idle, then keeps following its Session: its
+end and reply move with each later turn, and the Session's last report
+rides on it (a blocked one needs you; a done one is final). An agent Run
+whose agent reports an error is failed, and gets a Retry while attempts
+remain.
 _Avoid_: execution, job, instance, invocation
+
+**Retry**:
+A new Run of the same occurrence, started after an agent Run failed on
+its agent's error report. An occurrence has at most three attempts, and a
+pending Retry gives way when the task's next occurrence comes due.
+_Avoid_: rerun, re-attempt, resume
 
 **Superseded Run**:
 A Run of a Scheduled Task that is no longer the task's latest, whose Session
