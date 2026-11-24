@@ -198,7 +198,8 @@ any source (a notification, a shortcut, an AGENTS row) selects the
 representative row and files a focus request for the member's pane. A reveal
 of the representative itself (`revealSessionInSidebar` and the same-scope
 reveal branches: an AGENTS row, a notification, All recent) focuses the
-representative's pane while another pane of its group holds focus. A plain
+representative's pane while another pane of its group holds focus, or held it
+last before a right-hand project-panel pane took focus. A plain
 PROJECTS click on the group row only selects and keeps the focused member.
 The AGENTS chip follows the focused pane
 ([session-activity.md](session-activity.md)).

@@ -7163,16 +7163,18 @@ final class UnpeelStore: ObservableObject {
     /// Fork-only (#91): a reveal (an AGENTS row, a notification, All recent)
     /// lands on the Session's own pane. The selection setter already files
     /// that focus for a group member; the representative needs it only while
-    /// another pane of its group holds focus. A PROJECTS click on the group
-    /// row runs the bare setter and keeps the focused member.
+    /// another pane of its group holds focus, or held it last before a
+    /// project-panel pane took it (where the AGENTS chip stays). A PROJECTS
+    /// click on the group row runs the bare setter and keeps the focused
+    /// member.
     private func focusRepresentativePaneIfAnotherHoldsFocus(_ sessionID: String) {
         guard selectedSessionID == sessionID,
               let group = validatedPaneGroup(containingSession: sessionID),
               group.representativeSessionID == sessionID,
               let pane = group.panes.first(where: { $0.content.sessionID == sessionID }),
-              let active = paneLayoutController.activePane,
-              active.groupID == group.id,
-              active.paneID != pane.id
+              let focused = agentsFocusedPane ?? paneLayoutController.activePane,
+              focused.groupID == group.id,
+              focused.paneID != pane.id
         else { return }
         paneLayoutController.requestFocus(groupID: group.id, paneID: pane.id, sessionID: sessionID)
         refreshAgentsHighlight()

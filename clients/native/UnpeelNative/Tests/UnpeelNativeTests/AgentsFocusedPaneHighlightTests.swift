@@ -62,6 +62,23 @@ final class AgentsFocusedPaneHighlightTests: XCTestCase {
         pane.expectSelection(on: "lead")
     }
 
+    func testPressingTheRepresentativeRowFromAProjectPanelPaneFocusesItsPane() throws {
+        let pane = try PaneFixture()
+        pane.focus("helper")
+        // A panel pane took focus: the chip stayed on the group's member.
+        pane.store.clearActiveTerminalPane()
+        pane.store.setFocusedSoloSession("other")
+        pane.expectAgentsChip(on: "helper")
+
+        pane.pressAgentsRow("lead")
+
+        pane.expectFocusRequest(for: "lead")
+        pane.expectAgentsChip(on: "lead")
+        pane.landFocusRequest()
+        pane.expectAgentsChip(on: "lead")
+        pane.expectSelection(on: "lead")
+    }
+
     func testAProjectsClickOnTheGroupRowLeavesFocusOnTheMember() throws {
         let pane = try PaneFixture()
         pane.focus("helper")
