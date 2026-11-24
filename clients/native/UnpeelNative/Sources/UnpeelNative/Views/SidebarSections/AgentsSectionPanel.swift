@@ -65,10 +65,11 @@ struct AgentsSectionPanel: View {
             wrapRow: { [store] item, style, row in
                 AnyView(AgentsSessionRowHost(store: store, item: item, style: style, row: row))
             },
-            // The PROJECTS per-id token: a selection change repaints only
-            // the old and new chips, never the rows or an open menu.
+            // A per-id token like PROJECTS': a selection or pane-focus change
+            // repaints only the old and new chips, never the rows or an open
+            // menu. It follows the focused pane of a pane group (#91).
             selectionState: { [store] item in
-                store.sessionSelection.rowState(for: item.session.sessionID)
+                store.sessionSelection.agentsRowState(for: item.session.sessionID)
             }
         )
         .padding(.horizontal, 6)

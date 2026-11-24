@@ -161,45 +161,79 @@ struct HostPairingPresentation: Equatable {
 @MainActor
 final class SessionSelectionState: ObservableObject {
     @Published private(set) var sessionID: String?
+    /// Fork-only (#91): the Session the AGENTS chip marks — the focused pane's
+    /// in the selected pane group, else `sessionID` (`UnpeelStore`
+    /// resolves it). Deliberately not `@Published`: nothing observes it
+    /// globally, and this object's observers (EXPLORER, Git History, the
+    /// folder washes) follow `sessionID` and must not wake on pane focus.
+    /// Only the old and new AGENTS row tokens publish.
+    private(set) var agentsHighlightID: String?
 
-    private final class WeakRowState {
-        weak var value: SessionSelectionRowState?
-
-        init(_ value: SessionSelectionRowState) {
-            self.value = value
-        }
-    }
-
-    private var rowStates: [String: WeakRowState] = [:]
+    private var rowStates = RowStates()
+    private var agentsRowStates = RowStates()
 
     func select(_ newSessionID: String?) {
         guard newSessionID != sessionID else { return }
         let oldSessionID = sessionID
         sessionID = newSessionID
-        if let oldSessionID {
-            rowStates[oldSessionID]?.value?.setSelected(false)
-        }
-        if let newSessionID {
-            rowStates[newSessionID]?.value?.setSelected(true)
-        }
-        // Session ids can accumulate over a long-running app lifetime. Weak
-        // entries keep row ownership local to SwiftUI; compact occasionally
-        // without adding work to ordinary switches or large initial mounts.
-        if rowStates.count > 1_024 {
-            rowStates = rowStates.filter { $0.value.value != nil }
-        }
+        rowStates.move(from: oldSessionID, to: newSessionID)
     }
 
     func rowState(for sessionID: String) -> SessionSelectionRowState {
-        if let existing = rowStates[sessionID]?.value {
-            return existing
+        rowStates.state(for: sessionID, selected: self.sessionID == sessionID)
+    }
+
+    func highlightAgent(_ newSessionID: String?) {
+        guard newSessionID != agentsHighlightID else { return }
+        let oldSessionID = agentsHighlightID
+        agentsHighlightID = newSessionID
+        agentsRowStates.move(from: oldSessionID, to: newSessionID)
+    }
+
+    /// The AGENTS row's token: the PROJECTS row's pattern, keyed on
+    /// `agentsHighlightID` instead of the selection.
+    func agentsRowState(for sessionID: String) -> SessionSelectionRowState {
+        agentsRowStates.state(for: sessionID, selected: agentsHighlightID == sessionID)
+    }
+
+    /// Weakly held per-row tokens: a move flips only the old and new rows.
+    /// Fork-only (#91): factored out of `select(_:)` / `rowState(for:)` so
+    /// the PROJECTS and AGENTS tokens share it.
+    @MainActor
+    private struct RowStates {
+        private final class WeakRowState {
+            weak var value: SessionSelectionRowState?
+
+            init(_ value: SessionSelectionRowState) {
+                self.value = value
+            }
         }
-        let state = SessionSelectionRowState(
-            sessionID: sessionID,
-            isSelected: self.sessionID == sessionID
-        )
-        rowStates[sessionID] = WeakRowState(state)
-        return state
+
+        private var states: [String: WeakRowState] = [:]
+
+        mutating func move(from oldSessionID: String?, to newSessionID: String?) {
+            if let oldSessionID {
+                states[oldSessionID]?.value?.setSelected(false)
+            }
+            if let newSessionID {
+                states[newSessionID]?.value?.setSelected(true)
+            }
+            // Session ids can accumulate over a long-running app lifetime. Weak
+            // entries keep row ownership local to SwiftUI; compact occasionally
+            // without adding work to ordinary switches or large initial mounts.
+            if states.count > 1_024 {
+                states = states.filter { $0.value.value != nil }
+            }
+        }
+
+        mutating func state(for sessionID: String, selected: Bool) -> SessionSelectionRowState {
+            if let existing = states[sessionID]?.value {
+                return existing
+            }
+            let state = SessionSelectionRowState(sessionID: sessionID, isSelected: selected)
+            states[sessionID] = WeakRowState(state)
+            return state
+        }
     }
 }
 
@@ -254,6 +288,8 @@ final class UnpeelStore: ObservableObject {
     var selectedSessionID: String? {
         get { sessionSelection.sessionID }
         set {
+            // Fork-only (#91): every exit, the remote branch's included.
+            defer { refreshAgentsHighlight() }
             let oldValue = sessionSelection.sessionID
             sessionSelection.select(newValue)
             // Pane members collapse beneath one representative sidebar row.
@@ -7118,9 +7154,30 @@ final class UnpeelStore: ObservableObject {
         if selectedSessionID != sessionID {
             selectedSessionID = sessionID
         }
+        focusRepresentativePaneIfAnotherHoldsFocus(sessionID)
         releaseUnreadHold(sessionID)
 
         requestSidebarScroll(to: navigationID, centered: true)
+    }
+
+    /// Fork-only (#91): a reveal (an AGENTS row, a notification, All recent)
+    /// lands on the Session's own pane. The selection setter already files
+    /// that focus for a group member; the representative needs it only while
+    /// another pane of its group holds focus, or held it last before a
+    /// project-panel pane took it (where the AGENTS chip stays). A PROJECTS
+    /// click on the group row runs the bare setter and keeps the focused
+    /// member.
+    private func focusRepresentativePaneIfAnotherHoldsFocus(_ sessionID: String) {
+        guard selectedSessionID == sessionID,
+              let group = validatedPaneGroup(containingSession: sessionID),
+              group.representativeSessionID == sessionID,
+              let pane = group.panes.first(where: { $0.content.sessionID == sessionID }),
+              let focused = agentsFocusedPane ?? paneLayoutController.activePane,
+              focused.groupID == group.id,
+              focused.paneID != pane.id
+        else { return }
+        paneLayoutController.requestFocus(groupID: group.id, paneID: pane.id, sessionID: sessionID)
+        refreshAgentsHighlight()
     }
 
     /// Fork-only: opening a session from the AGENTS section, All recent, or
@@ -12255,6 +12312,8 @@ final class UnpeelStore: ObservableObject {
             paneID: paneID,
             sessionID: sessionID
         )
+        agentsFocusedPane = paneLayoutController.activePane
+        refreshAgentsHighlight()
         if observedSessionID != before {
             handleObservationChanged()
         }
@@ -12263,9 +12322,50 @@ final class UnpeelStore: ObservableObject {
     func clearActiveTerminalPane() {
         let before = observedSessionID
         paneLayoutController.clearActivePane()
+        refreshAgentsHighlight()
         if observedSessionID != before {
             handleObservationChanged()
         }
+    }
+
+    /// Fork-only (#91): the group pane that last took focus, which the AGENTS
+    /// chip follows. A project-panel or solo pane taking focus clears
+    /// `activePane` (that container has no group) but not this, so the chip
+    /// stays on the group's agent. It ends when the selection leaves the group.
+    private var agentsFocusedPane: PaneLayoutController.ActivePane?
+
+    /// Fork-only (#91): re-resolve the AGENTS chip after any of its inputs
+    /// changed — the selection, the focused pane, a pending focus request,
+    /// the pane layout or the Sessions it validates against. A scope switch
+    /// reaches it through the selection it resets.
+    func refreshAgentsHighlight() {
+        let group = selectedSessionID.flatMap { validatedPaneGroup(containingSession: $0) }
+        if let focused = agentsFocusedPane, focused.groupID != group?.id {
+            agentsFocusedPane = nil
+        }
+        sessionSelection.highlightAgent(agentsHighlightSessionID(in: group))
+    }
+
+    /// The Session the AGENTS chip marks: the focused pane's, when that pane
+    /// is in the selected Session's validated pane `group`, otherwise the
+    /// selection. A pending focus request is the newer intent (the selection
+    /// setter files it before the pane mounts), so it outranks the focused
+    /// pane and the chip never lands on the representative in between. A
+    /// launcher or preview pane has no Session and marks no row. Unlike
+    /// `observedSessionID` it ignores app activation, Settings and All
+    /// recent, and holds in every Host scope.
+    private func agentsHighlightSessionID(in group: PaneGroup?) -> String? {
+        guard let group else { return selectedSessionID }
+        if let request = paneLayoutController.focusRequest,
+           request.groupID == group.id,
+           group.root.leaf(id: request.paneID) != nil {
+            return request.sessionID
+        }
+        if let focused = agentsFocusedPane,
+           let pane = group.root.leaf(id: focused.paneID) {
+            return pane.content.sessionID
+        }
+        return selectedSessionID
     }
 
     /// The solo / project-sidebar pane that last took focus. Solo and panel
@@ -12283,7 +12383,8 @@ final class UnpeelStore: ObservableObject {
     func consumeTerminalPaneFocus(
         _ request: PaneLayoutController.FocusRequest
     ) -> Bool {
-        paneLayoutController.consumeFocusRequest(request)
+        defer { refreshAgentsHighlight() }
+        return paneLayoutController.consumeFocusRequest(request)
     }
 
     @discardableResult
@@ -12297,6 +12398,7 @@ final class UnpeelStore: ObservableObject {
             if paneLayoutController.state != before {
                 announceStateChange("pane-layouts")
                 clearZoomIfStructureChanged(before: before)
+                refreshAgentsHighlight()
             }
             return result
         } catch {
@@ -12725,6 +12827,9 @@ final class UnpeelStore: ObservableObject {
     }
 
     private func reconcilePaneLayout(eligibleSessionIDs: Set<String>) {
+        // Fork-only (#91): the reload, the repair or a dead Session can each
+        // move the focused pane out of the selected group.
+        defer { refreshAgentsHighlight() }
         paneLayoutController.reloadFromDisk()
         guard !paneLayoutState.groups.isEmpty else { return }
         let selectedGroupID = selectedSessionID.flatMap {
@@ -12846,6 +12951,8 @@ final class UnpeelStore: ObservableObject {
         representativeSessionID: String,
         sessionID: String
     ) {
+        // Fork-only (#91): either way the pending request changed.
+        defer { refreshAgentsHighlight() }
         // The click itself supersedes any older exact-pane intent, even if
         // this tile raced a reconciliation and is no longer valid below.
         paneLayoutController.clearFocusRequest()
@@ -12977,6 +13084,7 @@ final class UnpeelStore: ObservableObject {
                 paneID: neighbor.id,
                 sessionID: sessionID
             )
+            refreshAgentsHighlight()
         }
     }
 
@@ -13015,6 +13123,7 @@ final class UnpeelStore: ObservableObject {
         }
         paneLayoutController.clearFocusRequest()
         paneLayoutController.clearPendingReveal()
+        refreshAgentsHighlight()
     }
 
     func canMoveSession(_ sessionID: String, toProjectID targetID: String) -> Bool {
@@ -17036,6 +17145,7 @@ extension UnpeelStore {
             guard remoteSessionsByID[sessionID] != nil else { return }
             closeSettings()
             selectedSessionID = sessionID
+            focusRepresentativePaneIfAnotherHoldsFocus(sessionID)
             releaseUnreadHold(sessionID)
             return
         }
@@ -17064,6 +17174,7 @@ extension UnpeelStore {
         guard remoteSessionsByID[sessionID] != nil else { return }
         closeSettings()
         selectedSessionID = sessionID
+        focusRepresentativePaneIfAnotherHoldsFocus(sessionID)
     }
 
     /// Display name for a workspace-order key (registry/record names win, the

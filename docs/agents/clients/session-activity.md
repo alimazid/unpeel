@@ -263,6 +263,20 @@ and the Stop/Remove confirmations happen inline in the row that started them:
 `editingSessionSurface` and `confirmingSessionSurface` name that surface, so
 the same Session's other row never mounts a second editor or dismiss monitor.
 
+Fork-only (#91): the AGENTS rows draw the PROJECTS selection chip from their
+own per-id token (`SessionSelectionState.agentsRowState(for:)`). It marks the
+agent in the focused pane of the selected pane group, and otherwise the
+selection. A pending focus request outranks the focused pane, so a pressed
+member is marked at once, never the representative first. The group's last
+focused pane survives a right-hand project-panel pane taking focus, so that
+click leaves the chip where it was. A launcher, preview or plain shell pane
+marks no row. Unlike `observedSessionID`, the chip holds while the app is in
+the background, Settings is open or All recent shows, and in every Host
+scope. `SessionSelectionState.sessionID` (PROJECTS, the folder washes,
+EXPLORER, Git History) stays on the representative. The highlight id is not
+`@Published`, so a pane click wakes only the two row tokens, never the
+selection's observers.
+
 Fork-only: **the Super Agent** (the Router; MCP side and Host verbs in
 `docs/agents/sessions-mcp.md`). The session menu (PROJECTS and AGENTS rows)
 offers Make Super Agent on a running Session whose runtime declares the
