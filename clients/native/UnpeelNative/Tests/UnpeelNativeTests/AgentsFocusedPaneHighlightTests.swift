@@ -177,6 +177,28 @@ final class AgentsFocusedPaneHighlightTests: XCTestCase {
         pane.expectSelection(on: "lead")
     }
 
+    func testFocusingAProjectPanelPaneLeavesTheChipOnTheGroupsAgent() throws {
+        let pane = try PaneFixture()
+        pane.focus("helper")
+        let helperValues = pane.recordAgentsChip(of: "helper")
+
+        // A panel pane's container has no group: activating it clears the
+        // group's focused pane and records itself as the focused solo pane.
+        pane.store.clearActiveTerminalPane()
+        pane.store.setFocusedSoloSession("other")
+        pane.expectAgentsChip(on: "helper")
+        // So does a panel member mounting, and any later re-resolve.
+        pane.store.clearActiveTerminalPane()
+        pane.store.selectedSessionID = "lead"
+        pane.expectAgentsChip(on: "helper")
+        pane.expectSelection(on: "lead")
+        XCTAssertEqual(helperValues.values, [], "the chip never moved")
+
+        // Back into the group, focus decides again.
+        pane.focus("lead")
+        pane.expectAgentsChip(on: "lead")
+    }
+
     func testDeactivationSettingsAndAllRecentLeaveTheChipInPlace() throws {
         let pane = try PaneFixture()
         pane.focus("helper")

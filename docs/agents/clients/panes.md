@@ -193,6 +193,16 @@ The collapsed row's busy spinner aggregates every member Session; the
 representative is only the row anchor, so activity in another pane must remain
 visible in the sidebar.
 
+Fork-only (#91): selection and focus stay separate. Selecting a member from
+any source (a notification, a shortcut, an AGENTS row) selects the
+representative row and files a focus request for the member's pane. A reveal
+of the representative itself (`revealSessionInSidebar` and the same-scope
+reveal branches: an AGENTS row, a notification, All recent) focuses the
+representative's pane while another pane of its group holds focus. A plain
+PROJECTS click on the group row only selects and keeps the focused member.
+The AGENTS chip follows the focused pane
+([session-activity.md](session-activity.md)).
+
 Host-side Sessions MCP does not own or expose the full Controller pane tree.
 There is no `panes`/`list_panes` action, Session-list `split_with`, inspect
 `split_role`, or pane mutation, and no Host protocol capability is required

@@ -197,6 +197,8 @@ final class SessionSelectionState: ObservableObject {
     }
 
     /// Weakly held per-row tokens: a move flips only the old and new rows.
+    /// Fork-only (#91): factored out of `select(_:)` / `rowState(for:)` so
+    /// the PROJECTS and AGENTS tokens share it.
     @MainActor
     private struct RowStates {
         private final class WeakRowState {
@@ -12308,6 +12310,7 @@ final class UnpeelStore: ObservableObject {
             paneID: paneID,
             sessionID: sessionID
         )
+        agentsFocusedPane = paneLayoutController.activePane
         refreshAgentsHighlight()
         if observedSessionID != before {
             handleObservationChanged()
@@ -12323,34 +12326,41 @@ final class UnpeelStore: ObservableObject {
         }
     }
 
+    /// Fork-only (#91): the group pane that last took focus, which the AGENTS
+    /// chip follows. A project-panel or solo pane taking focus clears
+    /// `activePane` (that container has no group) but not this, so the chip
+    /// stays on the group's agent. It ends when the selection leaves the group.
+    private var agentsFocusedPane: PaneLayoutController.ActivePane?
+
     /// Fork-only (#91): re-resolve the AGENTS chip after any of its inputs
     /// changed — the selection, the focused pane, a pending focus request,
     /// the pane layout or the Sessions it validates against. A scope switch
     /// reaches it through the selection it resets.
     func refreshAgentsHighlight() {
-        sessionSelection.highlightAgent(agentsHighlightSessionID)
+        let group = selectedSessionID.flatMap { validatedPaneGroup(containingSession: $0) }
+        if let focused = agentsFocusedPane, focused.groupID != group?.id {
+            agentsFocusedPane = nil
+        }
+        sessionSelection.highlightAgent(agentsHighlightSessionID(in: group))
     }
 
     /// The Session the AGENTS chip marks: the focused pane's, when that pane
-    /// is in the selected Session's validated pane group, otherwise the
+    /// is in the selected Session's validated pane `group`, otherwise the
     /// selection. A pending focus request is the newer intent (the selection
     /// setter files it before the pane mounts), so it outranks the focused
     /// pane and the chip never lands on the representative in between. A
     /// launcher or preview pane has no Session and marks no row. Unlike
     /// `observedSessionID` it ignores app activation, Settings and All
     /// recent, and holds in every Host scope.
-    private var agentsHighlightSessionID: String? {
-        guard let selectedSessionID,
-              let group = validatedPaneGroup(containingSession: selectedSessionID)
-        else { return selectedSessionID }
+    private func agentsHighlightSessionID(in group: PaneGroup?) -> String? {
+        guard let group else { return selectedSessionID }
         if let request = paneLayoutController.focusRequest,
            request.groupID == group.id,
            group.root.leaf(id: request.paneID) != nil {
             return request.sessionID
         }
-        if let active = paneLayoutController.activePane,
-           active.groupID == group.id,
-           let pane = group.root.leaf(id: active.paneID) {
+        if let focused = agentsFocusedPane,
+           let pane = group.root.leaf(id: focused.paneID) {
             return pane.content.sessionID
         }
         return selectedSessionID
@@ -12939,6 +12949,8 @@ final class UnpeelStore: ObservableObject {
         representativeSessionID: String,
         sessionID: String
     ) {
+        // Fork-only (#91): either way the pending request changed.
+        defer { refreshAgentsHighlight() }
         // The click itself supersedes any older exact-pane intent, even if
         // this tile raced a reconciliation and is no longer valid below.
         paneLayoutController.clearFocusRequest()
@@ -12957,7 +12969,6 @@ final class UnpeelStore: ObservableObject {
             paneID: pane.id,
             sessionID: sessionID
         )
-        refreshAgentsHighlight()
     }
 
     func paneGroupRepresentativeID(containing sessionID: String) -> String? {
