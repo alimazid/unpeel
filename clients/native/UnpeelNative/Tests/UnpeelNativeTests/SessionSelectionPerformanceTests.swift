@@ -48,6 +48,50 @@ final class SessionSelectionPerformanceTests: XCTestCase {
         XCTAssertFalse(second.isSelected)
     }
 
+    func testAgentsHighlightPublishesOnlyItsChangedRowStates() {
+        let selection = SessionSelectionState()
+        let projectsFirst = selection.rowState(for: "first")
+        let agentsFirst = selection.agentsRowState(for: "first")
+        let agentsSecond = selection.agentsRowState(for: "second")
+        var globalPublishes = 0
+        var projectsPublishes = 0
+        var agentsPublishes: [String: Int] = [:]
+        var cancellables = Set<AnyCancellable>()
+        selection.objectWillChange.sink { globalPublishes += 1 }.store(in: &cancellables)
+        projectsFirst.objectWillChange.sink { projectsPublishes += 1 }.store(in: &cancellables)
+        agentsFirst.objectWillChange
+            .sink { agentsPublishes["first", default: 0] += 1 }.store(in: &cancellables)
+        agentsSecond.objectWillChange
+            .sink { agentsPublishes["second", default: 0] += 1 }.store(in: &cancellables)
+
+        selection.select("first")
+        XCTAssertEqual(globalPublishes, 1)
+        XCTAssertEqual(agentsPublishes, [:], "a selection leaves the AGENTS tokens alone")
+        XCTAssertFalse(agentsFirst.isSelected)
+
+        selection.highlightAgent("first")
+        XCTAssertEqual(agentsPublishes, ["first": 1])
+        XCTAssertTrue(agentsFirst.isSelected)
+
+        selection.highlightAgent("second")
+        XCTAssertEqual(agentsPublishes, ["first": 2, "second": 1])
+        XCTAssertFalse(agentsFirst.isSelected)
+        XCTAssertTrue(agentsSecond.isSelected)
+        XCTAssertEqual(selection.agentsHighlightID, "second")
+
+        selection.highlightAgent("second")
+        XCTAssertEqual(agentsPublishes, ["first": 2, "second": 1], "re-highlighting is a no-op")
+
+        selection.highlightAgent(nil)
+        XCTAssertEqual(agentsPublishes, ["first": 2, "second": 2])
+        XCTAssertFalse(agentsSecond.isSelected)
+
+        XCTAssertEqual(globalPublishes, 1, "the highlight never wakes selection observers")
+        XCTAssertEqual(projectsPublishes, 1)
+        XCTAssertTrue(projectsFirst.isSelected)
+        XCTAssertEqual(selection.sessionID, "first")
+    }
+
     func testMountedRowStateRetainsStableIdentity() {
         let selection = SessionSelectionState()
         let state = selection.rowState(for: "session")
