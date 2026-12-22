@@ -70,20 +70,9 @@ impl Store {
         })
     }
 
-    /// Whether a wake item is pending: ride-along items go out with a wake
-    /// batch, by pull, or once the drain promotes them by age (#83).
-    pub fn has_wake_pending(&self, session_id: &str) -> bool {
-        let Ok(dir) = self.dir(session_id) else {
-            return false;
-        };
-        read_items(&dir.join(PENDING_DIR)).iter().any(|item| {
-            item.priority == Priority::Wake
-                && !dir.join(DELIVERED_DIR).join(file_name(&item.id)).exists()
-        })
-    }
-
-    /// Counts and enqueue times of what is pending (already-delivered
-    /// leftovers excluded, as in `has_wake_pending`).
+    /// Counts and enqueue times of what is pending, already-delivered
+    /// leftovers excluded. Ride-along items go out with a wake batch, by
+    /// pull, or once the drain promotes them by age (#83).
     pub fn pending_stats(&self, session_id: &str) -> PendingStats {
         let Ok(dir) = self.dir(session_id) else {
             return PendingStats::default();
@@ -93,15 +82,17 @@ impl Store {
             .filter(|item| !dir.join(DELIVERED_DIR).join(file_name(&item.id)).exists())
             .fold(PendingStats::default(), |stats, item| {
                 let wake = item.priority == Priority::Wake;
+                let oldest = |kept: Option<u64>, counts: bool| match kept {
+                    Some(at) if counts => Some(at.min(item.at)),
+                    None if counts => Some(item.at),
+                    kept => kept,
+                };
                 PendingStats {
                     items: stats.items + 1,
                     wake: stats.wake || wake,
-                    oldest_at: Some(stats.oldest_at.map_or(item.at, |at| at.min(item.at))),
-                    oldest_wake_at: match stats.oldest_wake_at {
-                        Some(at) if wake => Some(at.min(item.at)),
-                        None if wake => Some(item.at),
-                        kept => kept,
-                    },
+                    oldest_at: oldest(stats.oldest_at, true),
+                    oldest_wake_at: oldest(stats.oldest_wake_at, wake),
+                    oldest_immediate_at: oldest(stats.oldest_immediate_at, item.is_immediate()),
                     newest_at: Some(stats.newest_at.map_or(item.at, |at| at.max(item.at))),
                 }
             })
@@ -538,6 +529,7 @@ fn header(item: &InboxItem) -> ItemHeader {
         body_bytes: item.body_bytes,
         truncated_at_enqueue: item.truncated_at_enqueue,
         delivered_at: item.delivered_at,
+        deliver_now: item.deliver_now,
     }
 }
 

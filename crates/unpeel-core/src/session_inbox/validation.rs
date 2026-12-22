@@ -63,6 +63,7 @@ pub(super) fn stored_item(id: String, at: u64, new: NewItem) -> InboxItem {
         body,
         dedupe_key: new.dedupe_key,
         delivered_at: None,
+        deliver_now: new.deliver_now,
     }
 }
 

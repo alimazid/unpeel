@@ -576,6 +576,7 @@ stop when its work is done."
             summary: self.task.clone().unwrap_or_default(),
             body: text.to_owned(),
             dedupe_key: None,
+            deliver_now: false,
         }
     }
 }

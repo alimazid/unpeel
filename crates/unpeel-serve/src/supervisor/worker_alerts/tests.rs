@@ -252,6 +252,7 @@ impl Fixture {
                     summary: "done it".into(),
                     body: String::new(),
                     dedupe_key: None,
+                    deliver_now: false,
                 },
                 at,
             )
@@ -1132,6 +1133,8 @@ fn a_prompt_the_user_is_answering_rides_along() {
     fx.typed(T0 + 15_000);
     assert!(prompt_at_20s(&mut fx), "the user is not notified either");
     assert_eq!(fx.only_notice(), (WAITING.into(), Priority::RideAlong));
+    // It waits for the Router's next wake batch, not past the window (#94).
+    assert!(!fx.queued()[0].is_immediate());
 }
 
 #[test]
@@ -1151,6 +1154,7 @@ fn a_prompt_long_after_the_users_last_keystroke_wakes() {
     fx.typed(T0 - 10_000);
     prompt_at_20s(&mut fx);
     assert_eq!(fx.only_notice(), (WAITING.into(), Priority::Wake));
+    assert!(fx.queued()[0].is_immediate(), "#94");
 }
 
 #[test]

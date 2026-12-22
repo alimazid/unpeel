@@ -33,6 +33,7 @@ Family verbs over the same dispatcher:
   unpeel current                      you and your pane neighbors (App context)
   unpeel report <summary> --to <id|super_agent>
                  [--status update|progress|done|blocked] [--details TEXT]
+                 [--now]  the recipient (or the user) is waiting on this
   unpeel worktree create <name> [--branch B] [--base REF] [--project ID]
   unpeel agents <action> [key=value ...]
   unpeel skills <action> [key=value ...]
@@ -247,9 +248,10 @@ pub fn current(args: &[String]) -> i32 {
 }
 
 const REPORT_USAGE: &str = "usage: unpeel report <summary> --to <id|super_agent> \
-[--status update|progress|done|blocked] [--details TEXT]";
+[--status update|progress|done|blocked] [--details TEXT] [--now]";
 
-/// `unpeel report <summary> --to <id|super_agent> [--status S] [--details D] [--no-submit]`
+/// `unpeel report <summary> --to <id|super_agent> [--status S] [--details D] [--now]
+/// [--no-submit]`
 pub fn report(args: &[String]) -> i32 {
     let Some(arguments) = report_arguments(args) else {
         eprintln!("{REPORT_USAGE}");
@@ -280,6 +282,10 @@ fn report_arguments(args: &[String]) -> Option<Map<String, Value>> {
             }
             "--no-submit" => {
                 arguments.insert("submit".into(), Value::Bool(false));
+            }
+            // Fork-only (#94): `deliver: "now"`, past the Inbox's batch window.
+            "--now" => {
+                arguments.insert("deliver".into(), Value::String("now".into()));
             }
             "--json" => {
                 let Some(raw) = iter.next() else { break };
@@ -442,6 +448,14 @@ mod tests {
         // --json still names any argument, the target included.
         let words = ["hi", "--json", "{\"session_id\":\"abc\"}"].map(String::from);
         assert_eq!(report_arguments(&words).unwrap()["session_id"], "abc");
+        // Fork-only (#94): --now says someone is waiting on it.
+        let words = ["Answers", "--to", "super_agent", "--now"].map(String::from);
+        let arguments = report_arguments(&words).unwrap();
+        assert_eq!(arguments["deliver"], "now");
+        assert_eq!(arguments["summary"], "Answers");
+        assert!(!report_arguments(&["hi", "--to", "x"].map(String::from))
+            .unwrap()
+            .contains_key("deliver"));
         // A summary and a target are both required.
         assert!(report_arguments(&["--to".to_string(), "abc".to_string()]).is_none());
         assert!(report_arguments(&["hi".to_string()]).is_none());

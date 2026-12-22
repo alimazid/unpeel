@@ -114,6 +114,9 @@ fn fixture() -> Fixture {
         world.cursor = Some(prompt(""));
         world.live = HashSet::from(["router".to_string()]);
         world.ride_along_promote_ms = RIDE_ALONG_PROMOTE_MS;
+        // No batch window: the timing before #94, which these tests pin.
+        // The window's own tests set one.
+        world.config.inbox_window_ms = 0;
     });
     let drain = Drain::new(store.clone(), io.clone());
     Fixture {
@@ -142,6 +145,7 @@ fn item(summary: &str, status: &str, priority: Priority) -> NewItem {
         summary: summary.into(),
         body: String::new(),
         dedupe_key: None,
+        deliver_now: false,
     }
 }
 
@@ -1006,3 +1010,5 @@ fn a_step_reads_its_settings_once_and_only_with_items_pending() {
     fx.step(&router(Status::Busy), T0 + 1_000);
     assert_eq!(fx.io.with(|world| world.settings_reads), 1);
 }
+
+mod window;

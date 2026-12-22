@@ -16,6 +16,7 @@ fn task_for(worker: &str, summary: &str) -> NewItem {
         summary: summary.into(),
         body: format!("{summary} for {worker}"),
         dedupe_key: None,
+        deliver_now: false,
     }
 }
 

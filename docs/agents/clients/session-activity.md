@@ -312,7 +312,7 @@ lifecycle goes to the Super Agent, not the user (`unpeel-serve`
 `supervisor/worker_alerts.rs`, called from `driver.rs`'s rescan delivery
 loop): while the Super Agent runs, a Worker's NeedsInput, Finished, Exited
 and Started edges become notices in the Super Agent's Inbox (a Worker's
-"needs input" once per wait, ADR 0018) and skip
+"needs input" once per wait, ADR 0019) and skip
 `deliver_notification`, so neither "needs input" nor "agent finished" — nor
 "Notify when any agent finishes" — fires for a Worker, and the edge marks
 the row read instead of unread (an unread Worker would otherwise keep itself
@@ -324,7 +324,7 @@ notified when the Super Agent itself finishes a turn or needs input — its
 Finished edge is delivered as always eligible (`requiresNotifyWhenDone:
 false`, `supervisor::route_edge`), so it notifies even with "notify when
 done" off for that Session — and once per wait (a prompt that comes back
-with no input in between is the same wait, ADR 0018) when a Worker's prompt
+with no input in between is the same wait, ADR 0019) when a Worker's prompt
 has gone unanswered for
 `supervisor_escalate_minutes` (default 5): the Host then delivers that
 Worker's "needs input" with "Waiting for your input for 5 min; the Super

@@ -313,12 +313,13 @@ impl Drain {
         let router_touched_at = target
             .core_refusal
             .and_then(|_| self.store.router_touched_at(id));
+        let promoted = inbox_rules::promoted(stats.oldest_at, now, settings.ride_along_promote_ms);
         let candidate = Candidate {
             id,
             row,
             stats,
-            starts_delivery: stats.wake
-                || inbox_rules::promoted(stats.oldest_at, now, settings.ride_along_promote_ms),
+            starts_delivery: stats.wake || promoted,
+            promoted,
             settings,
             now,
             turn_began_at,
@@ -525,6 +526,9 @@ struct Candidate<'a> {
     /// A wake item is pending, or ride-along items were promoted (#83):
     /// only then does a delivery start.
     starts_delivery: bool,
+    /// Ride-along items waited long enough to be promoted: due, whatever
+    /// the batch window (#94).
+    promoted: bool,
     settings: &'a Settings,
     now: u64,
     turn_began_at: u64,
@@ -617,8 +621,8 @@ fn readiness(
     }
 }
 
-/// A failed paste's retry delay, then the debounce and the hourly budget
-/// (`inbox_rules::send_hold`).
+/// A failed paste's retry delay, then the batch window or the debounce,
+/// and the hourly budget (`inbox_rules::send_hold`).
 fn pacing(target: &Target, candidate: &Candidate) -> Result<(), HoldReason> {
     let now = candidate.now;
     if now < target.retry_at {
@@ -628,6 +632,12 @@ fn pacing(target: &Target, candidate: &Candidate) -> Result<(), HoldReason> {
         now,
         oldest_at: candidate.stats.oldest_at,
         newest_at: candidate.stats.newest_at,
+        window_from: candidate
+            .stats
+            .oldest_wake_at
+            .filter(|_| !candidate.promoted),
+        oldest_immediate_at: candidate.stats.oldest_immediate_at,
+        window_ms: candidate.settings.config.inbox_window_ms,
         deliveries_last_hour: target
             .pastes
             .iter()

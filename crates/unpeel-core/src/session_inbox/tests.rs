@@ -19,6 +19,7 @@ fn report(from: &str, summary: &str) -> NewItem {
         summary: summary.into(),
         body: format!("details of {summary}"),
         dedupe_key: None,
+        deliver_now: false,
     }
 }
 
@@ -117,6 +118,7 @@ fn host_notice(about: &str, event: &str, key: Option<&str>) -> NewItem {
         summary: format!("{about} {event}"),
         body: String::new(),
         dedupe_key: key.map(str::to_owned),
+        deliver_now: false,
     }
 }
 
@@ -335,13 +337,13 @@ fn summaries(items: &[InboxItem]) -> Vec<&str> {
 #[test]
 fn only_a_wake_item_is_wake_pending_but_a_claim_carries_everything() {
     let (_tmp, store) = store();
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     assert!(store.claim_batch("router", 1).unwrap().is_none());
 
     store.enqueue("router", progress("w1", "p1"), 1).unwrap();
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     store.enqueue("router", report("w1", "r1"), 2).unwrap();
-    assert!(store.has_wake_pending("router"));
+    assert!(store.pending_stats("router").wake);
     store.enqueue("router", progress("w2", "p2"), 3).unwrap();
 
     let batch = store.claim_batch("router", 10).unwrap().unwrap();
@@ -418,7 +420,7 @@ fn an_item_left_in_both_pending_and_delivered_counts_as_delivered() {
         store.root.join("router/pending").join(&name),
     )
     .unwrap();
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     assert!(store.claim_batch("router", 4).unwrap().is_none());
     assert!(!store.root.join("router/pending").join(&name).exists());
 }
@@ -560,7 +562,7 @@ fn move_pending_returns_a_stopped_workers_undelivered_items_to_its_router_as_rid
         .iter()
         .all(|item| item.priority == Priority::RideAlong && item.about.as_deref() == Some("w1")));
     // Ride-along only: they wait for the Router's next wake batch.
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     assert_eq!(store.move_pending("w1", "router").unwrap(), 0);
     assert_eq!(store.move_pending("router", "router").unwrap(), 0);
 }
@@ -605,7 +607,7 @@ fn a_router_switch_hands_its_pending_items_over_as_they_were() {
     assert_eq!(handed[0].priority, Priority::Wake);
     assert_eq!(handed[1].priority, Priority::RideAlong);
     assert!(handed.iter().all(|item| item.about.is_none()));
-    assert!(store.has_wake_pending("new"));
+    assert!(store.pending_stats("new").wake);
     assert_eq!(store.hand_over_pending("new", "new", |_| false).unwrap(), 0);
 }
 
@@ -724,6 +726,7 @@ fn pending_stats_count_items_and_spot_a_wake_item() {
             wake: false,
             oldest_at: Some(100),
             oldest_wake_at: None,
+            oldest_immediate_at: None,
             newest_at: Some(250),
         }
     );
@@ -785,4 +788,5 @@ fn transfer_drops_the_hold_reason_with_the_claim() {
     assert_eq!(pending_summaries(&store, "new"), ["r0"]);
 }
 
+mod immediate;
 mod render;
