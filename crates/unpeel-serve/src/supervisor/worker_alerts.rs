@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use unpeel_core::activity_log::ActivityLogKind;
-use unpeel_core::session_inbox::{ItemKind, NewItem, Sender, Store};
+use unpeel_core::session_inbox::{ItemKind, NewItem, Priority, Sender, Store};
 use unpeel_core::supervision::SupervisorConfig;
 
 use super::compaction::{CompactionView, Scope};
@@ -61,6 +61,10 @@ struct Track {
     turn: Option<Turn>,
     /// The current wait on a prompt.
     waiting: Option<Waiting>,
+    /// When the Router was last told this Worker waits (#93). It outlives
+    /// `waiting`: a prompt that goes away and comes back with no input in
+    /// between is still that wait.
+    needs_input_told_at: Option<u64>,
     /// When the last step saw it turn Busy, or a prompt was submitted.
     busy_at: Option<u64>,
     hook_at: Option<u64>,
@@ -209,7 +213,17 @@ impl WorkerAlerts {
             ActivityLogKind::Exited => self.exited(row, touched, now),
             _ => config.notify_started.then(|| notices::started(row)),
         };
-        notice.is_none_or(|notice| self.enqueue(&router, notice, now))
+        let Some(notice) = notice else {
+            return true;
+        };
+        let queued = self.enqueue(&router, notice, now);
+        if queued && kind == ActivityLogKind::NeedsInput {
+            self.tracks
+                .entry(row.id.clone())
+                .or_default()
+                .needs_input_told_at = Some(now);
+        }
+        queued
     }
 
     fn is_worker_of(&self, row: &SessionRow, router: &str) -> bool {
@@ -223,14 +237,26 @@ impl WorkerAlerts {
                 .map_or_else(|| self.io.running(router), |track| track.running)
     }
 
+    /// Once per wait (#93): nothing while the Router caused the prompt, or
+    /// was already told about this wait and nothing has reached the Worker
+    /// since. A prompt the user is answering rides along.
     fn needs_input(&mut self, row: &SessionRow, touched: Option<u64>, now: u64) -> Option<NewItem> {
+        let typed_at = self.io.last_input_at(&row.id);
         let track = self.tracks.entry(row.id.clone()).or_default();
         track.waiting = Some(Waiting {
             since: now,
             diverted: true,
             escalated: false,
         });
-        (!self_caused(track, touched, now, SELF_CAUSED_MS)).then(|| notices::needs_input(row))
+        if self_caused(track, touched, now, SELF_CAUSED_MS) || same_wait(track, touched, typed_at) {
+            return None;
+        }
+        let priority = if user_answering(touched, typed_at, now) {
+            Priority::RideAlong
+        } else {
+            Priority::Wake
+        };
+        Some(notices::needs_input(row, priority))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -286,6 +312,8 @@ impl WorkerAlerts {
 
     fn exited(&mut self, row: &SessionRow, touched: Option<u64>, now: u64) -> Option<NewItem> {
         let track = self.tracks.entry(row.id.clone()).or_default();
+        // A restarted Worker's first prompt is a new wait.
+        track.needs_input_told_at = None;
         if self_caused(track, touched, now, SELF_CAUSED_EXIT_MS) {
             return None;
         }
@@ -668,6 +696,27 @@ fn self_caused(track: &Track, touched: Option<u64>, now: u64, window: u64) -> bo
         touched <= now
             && touched + window >= now
             && track.busy_at.is_none_or(|busy| busy <= touched)
+    })
+}
+
+/// The Router was told the Worker waits, and nothing has reached the Worker
+/// since: no Router write, key or stop, no keystroke from the user, no
+/// prompt submit, Busy edge or finish. A new prompt is the same wait.
+fn same_wait(track: &Track, touched: Option<u64>, typed_at: Option<u64>) -> bool {
+    track.needs_input_told_at.is_some_and(|told| {
+        [touched, typed_at, track.busy_at, track.finished_at]
+            .into_iter()
+            .flatten()
+            .all(|input| input < told)
+    })
+}
+
+/// The user typed into the Worker in the `TYPED_CAUSE_MS` before a prompt
+/// at `now`, and the Router has not touched it since that keystroke.
+fn user_answering(touched: Option<u64>, typed_at: Option<u64>, now: u64) -> bool {
+    typed_at.is_some_and(|typed| {
+        (now.saturating_sub(TYPED_CAUSE_MS)..=now).contains(&typed)
+            && touched.is_none_or(|touched| touched < typed)
     })
 }
 

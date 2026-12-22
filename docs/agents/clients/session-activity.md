@@ -311,7 +311,8 @@ A Worker's activity is still published like any session's, but its
 lifecycle goes to the Super Agent, not the user (`unpeel-serve`
 `supervisor/worker_alerts.rs`, called from `driver.rs`'s rescan delivery
 loop): while the Super Agent runs, a Worker's NeedsInput, Finished, Exited
-and Started edges become notices in the Super Agent's Inbox and skip
+and Started edges become notices in the Super Agent's Inbox (a Worker's
+"needs input" once per wait, ADR 0018) and skip
 `deliver_notification`, so neither "needs input" nor "agent finished" — nor
 "Notify when any agent finishes" — fires for a Worker, and the edge marks
 the row read instead of unread (an unread Worker would otherwise keep itself

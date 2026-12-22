@@ -84,15 +84,16 @@ pub fn screen_finished(row: &SessionRow, turn_started_at: u64, cause: TurnCause)
     }
 }
 
-/// A Worker waits on a prompt or a menu.
-pub fn needs_input(row: &SessionRow) -> NewItem {
+/// A Worker waits on a prompt or a menu. It rides along when the user is
+/// answering it at the Worker (#93).
+pub fn needs_input(row: &SessionRow, priority: Priority) -> NewItem {
     let program = row.program_status.as_ref();
     let what = program
         .and_then(|program| program.kind)
         .map_or(String::new(), |kind| format!(" ({} prompt)", kind.as_str()));
     let summary = format!("{} is waiting for input{what}.", name(row));
     let detail = program.and_then(|program| program.msg.as_deref());
-    lifecycle(row, NEEDS_INPUT_STATUS, Priority::Wake, summary, detail)
+    lifecycle(row, NEEDS_INPUT_STATUS, priority, summary, detail)
 }
 
 /// A Worker started (only when `supervisor_notify_started`).
