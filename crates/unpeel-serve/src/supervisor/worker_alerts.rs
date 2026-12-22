@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use unpeel_core::activity_log::ActivityLogKind;
-use unpeel_core::session_inbox::{ItemKind, NewItem, Sender, Store};
+use unpeel_core::session_inbox::{ItemKind, NewItem, Priority, Sender, Store};
 use unpeel_core::supervision::SupervisorConfig;
 
 use super::compaction::{CompactionView, Scope};
@@ -33,9 +33,10 @@ pub const SELF_CAUSED_MS: u64 = 5_000;
 /// The same for an exit: the stop verb waits up to 8 s for the exited
 /// manifest, and a rescan follows.
 pub const SELF_CAUSED_EXIT_MS: u64 = 15_000;
-/// A keystroke this long before a turn began counts as the user's start. A
-/// Host paste or Router write gets `CONFIRM_TIMEOUT_MS`, the time the drain
-/// itself gives a paste to start a turn.
+/// A keystroke this long before a turn began counts as the user's start, and
+/// this long before a prompt, as the user answering it (#93). A Host paste or
+/// Router write gets `CONFIRM_TIMEOUT_MS`, the time the drain itself gives a
+/// paste to start a turn.
 const TYPED_CAUSE_MS: u64 = 10_000;
 pub const HEARTBEAT_MS: u64 = 30_000;
 /// Restart reconciliation looks back at most this far (the Inbox keeps
@@ -61,6 +62,10 @@ struct Track {
     turn: Option<Turn>,
     /// The current wait on a prompt.
     waiting: Option<Waiting>,
+    /// The last wait the Router was told about (#93). It outlives
+    /// `waiting`: a prompt that goes away and comes back with no input in
+    /// between is still that wait.
+    told: Option<Told>,
     /// When the last step saw it turn Busy, or a prompt was submitted.
     busy_at: Option<u64>,
     hook_at: Option<u64>,
@@ -100,6 +105,14 @@ struct Turn {
     /// the row first appeared (a Host restart, a launch prompt) is never
     /// called the user's.
     watched: bool,
+}
+
+/// A wait whose needs-input notice went to the Router.
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    at: u64,
+    /// The user heard it was left unanswered.
+    escalated: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -209,7 +222,17 @@ impl WorkerAlerts {
             ActivityLogKind::Exited => self.exited(row, touched, now),
             _ => config.notify_started.then(|| notices::started(row)),
         };
-        notice.is_none_or(|notice| self.enqueue(&router, notice, now))
+        let Some(notice) = notice else {
+            return true;
+        };
+        let queued = self.enqueue(&router, notice, now);
+        if queued && kind == ActivityLogKind::NeedsInput {
+            self.tracks.entry(row.id.clone()).or_default().told = Some(Told {
+                at: now,
+                escalated: false,
+            });
+        }
+        queued
     }
 
     fn is_worker_of(&self, row: &SessionRow, router: &str) -> bool {
@@ -223,14 +246,28 @@ impl WorkerAlerts {
                 .map_or_else(|| self.io.running(router), |track| track.running)
     }
 
+    /// Once per wait (#93): nothing while the Router caused the prompt, or
+    /// was already told about this wait and nothing has reached the Worker
+    /// since. That wait goes on: its clocks keep their start, and the user
+    /// hears about it once. A prompt the user is answering rides along.
     fn needs_input(&mut self, row: &SessionRow, touched: Option<u64>, now: u64) -> Option<NewItem> {
+        let typed_at = self.io.last_input_at(&row.id);
         let track = self.tracks.entry(row.id.clone()).or_default();
+        let same = track.told.filter(|_| same_wait(track, touched, typed_at));
         track.waiting = Some(Waiting {
-            since: now,
+            since: same.map_or(now, |told| told.at),
             diverted: true,
-            escalated: false,
+            escalated: same.is_some_and(|told| told.escalated),
         });
-        (!self_caused(track, touched, now, SELF_CAUSED_MS)).then(|| notices::needs_input(row))
+        if same.is_some() || self_caused(track, touched, now, SELF_CAUSED_MS) {
+            return None;
+        }
+        let priority = if user_answering(touched, typed_at, now) {
+            Priority::RideAlong
+        } else {
+            Priority::Wake
+        };
+        Some(notices::needs_input(row, priority))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -286,6 +323,8 @@ impl WorkerAlerts {
 
     fn exited(&mut self, row: &SessionRow, touched: Option<u64>, now: u64) -> Option<NewItem> {
         let track = self.tracks.entry(row.id.clone()).or_default();
+        // A restarted Worker's first prompt is a new wait.
+        track.told = None;
         if self_caused(track, touched, now, SELF_CAUSED_EXIT_MS) {
             return None;
         }
@@ -438,11 +477,10 @@ impl WorkerAlerts {
         }
         let mut notices = Vec::new();
         for row in rows {
-            let Some(waiting) = self
-                .tracks
-                .get_mut(&row.id)
-                .and_then(|track| track.waiting.as_mut())
-            else {
+            let Some(track) = self.tracks.get_mut(&row.id) else {
+                continue;
+            };
+            let Some(waiting) = track.waiting.as_mut() else {
                 continue;
             };
             if waiting.diverted
@@ -450,6 +488,10 @@ impl WorkerAlerts {
                 && now.saturating_sub(waiting.since) >= config.escalate_ms
             {
                 waiting.escalated = true;
+                // A prompt back in the same wait is not escalated again.
+                if let Some(told) = track.told.as_mut().filter(|told| told.at == waiting.since) {
+                    told.escalated = true;
+                }
                 notices.push(Notice {
                     session_id: row.id.clone(),
                     body: format!(
@@ -668,6 +710,27 @@ fn self_caused(track: &Track, touched: Option<u64>, now: u64, window: u64) -> bo
         touched <= now
             && touched + window >= now
             && track.busy_at.is_none_or(|busy| busy <= touched)
+    })
+}
+
+/// The Router was told the Worker waits, and nothing has reached the Worker
+/// since: no Router write, key or stop, no keystroke from the user, no
+/// prompt submit, Busy edge or finish. A new prompt is the same wait.
+fn same_wait(track: &Track, touched: Option<u64>, typed_at: Option<u64>) -> bool {
+    track.told.is_some_and(|told| {
+        [touched, typed_at, track.busy_at, track.finished_at]
+            .into_iter()
+            .flatten()
+            .all(|input| input < told.at)
+    })
+}
+
+/// The user typed into the Worker in the `TYPED_CAUSE_MS` before a prompt
+/// at `now`, and the Router has not touched it since that keystroke.
+fn user_answering(touched: Option<u64>, typed_at: Option<u64>, now: u64) -> bool {
+    typed_at.is_some_and(|typed| {
+        (now.saturating_sub(TYPED_CAUSE_MS)..=now).contains(&typed)
+            && touched.is_none_or(|touched| touched < typed)
     })
 }
 

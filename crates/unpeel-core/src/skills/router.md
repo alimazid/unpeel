@@ -63,6 +63,9 @@ is a Session you started, or one the user handed to you.
 
 - When a Worker waits on a prompt or a menu, read it (`sessions read_screen`)
   and answer it yourself (`sessions send_text` or `send_keys`) when you can.
+- A Worker's "waiting for input" notice comes once per wait: no new one until
+  you, the user or the Worker acts. One for a prompt the user is already
+  answering there does not wake you.
 - A send or report that says `Not sent (typing)` or `Not sent (draft)`
   wrote nothing: the user is typing in that Session or left unsent input
   there. Send again later, and don't clear their input to get through.

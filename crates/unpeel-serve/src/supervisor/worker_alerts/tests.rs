@@ -946,6 +946,233 @@ fn escalation_can_be_turned_off() {
         .is_empty());
 }
 
+// --- Needs input, once per wait (#93) ---------------------------------------
+
+/// The Worker waits from `T0 + 10 s`, the prompt goes away at `T0 + 12 s`,
+/// `between` happens, and a prompt is back at `at`.
+fn prompt_back(fx: &mut Fixture, between: impl FnOnce(&mut Fixture), at: u64) -> bool {
+    waiting_from(fx, T0 + 10_000);
+    fx.step(&[worker(Status::Idle)], T0 + 12_000);
+    between(fx);
+    let diverted = fx.divert(
+        &worker(Status::Attention),
+        ActivityLogKind::NeedsInput,
+        None,
+        at,
+    );
+    fx.step(&[worker(Status::Attention)], at);
+    diverted
+}
+
+#[test]
+fn a_prompt_back_with_no_input_in_between_is_the_same_wait() {
+    let mut fx = fixture();
+    let diverted = prompt_back(&mut fx, |_| {}, T0 + 14_000);
+    assert!(diverted, "the user is not notified either");
+    assert_eq!(fx.statuses(), ["needs_input"]);
+    // One wait, as far as the escalation goes: the user hears once, timed
+    // from the first prompt.
+    let at = T0 + 10_000 + 5 * MIN;
+    assert_eq!(fx.step(&[worker(Status::Attention)], at).len(), 1);
+    assert!(fx.step(&[worker(Status::Attention)], at + MIN).is_empty());
+    assert_eq!(fx.statuses(), ["needs_input"]);
+}
+
+#[test]
+fn a_wait_already_escalated_is_not_escalated_again_after_the_prompt_comes_back() {
+    let mut fx = fixture();
+    waiting_from(&mut fx, T0 + 10_000);
+    let escalated = T0 + 10_000 + 5 * MIN;
+    assert_eq!(fx.step(&[worker(Status::Attention)], escalated).len(), 1);
+    fx.step(&[worker(Status::Idle)], escalated + 1_000);
+    fx.divert(
+        &worker(Status::Attention),
+        ActivityLogKind::NeedsInput,
+        None,
+        escalated + 2_000,
+    );
+    assert!(fx
+        .step(&[worker(Status::Attention)], escalated + 2_000)
+        .is_empty());
+    assert!(fx
+        .step(&[worker(Status::Attention)], escalated + 8 * MIN)
+        .is_empty());
+}
+
+#[test]
+fn a_wait_whose_prompt_came_back_is_reported_blocked_once_from_its_start() {
+    let mut fx = fixture();
+    prompt_back(&mut fx, |_| {}, T0 + 14_000);
+    fx.step(&[worker(Status::Attention)], T0 + 10_000 + 10 * MIN - 1);
+    assert_eq!(fx.statuses(), ["needs_input"]);
+    fx.step(&[worker(Status::Attention)], T0 + 10_000 + 10 * MIN);
+    assert_eq!(fx.statuses(), ["needs_input", "blocked"]);
+    fx.step(&[worker(Status::Attention)], T0 + 30 * MIN);
+    assert_eq!(fx.statuses(), ["needs_input", "blocked"]);
+}
+
+/// After `between`, a prompt back at `at` is a new wait: a second wake
+/// notice.
+fn a_new_wait_after(between: impl FnOnce(&mut Fixture), at: u64) {
+    let mut fx = fixture();
+    assert!(prompt_back(&mut fx, between, at));
+    let queued = fx.queued();
+    let needs_input: Vec<Priority> = queued
+        .iter()
+        .filter(|item| item.status.as_deref() == Some("needs_input"))
+        .map(|item| item.priority)
+        .collect();
+    assert_eq!(needs_input, [Priority::Wake, Priority::Wake], "{queued:?}");
+}
+
+#[test]
+fn a_router_write_ends_the_wait() {
+    // Long enough before the prompt that the Router did not open it.
+    a_new_wait_after(
+        |fx| fx.store.touch_router(WORKER, T0 + 13_000).unwrap(),
+        T0 + 20_000,
+    );
+}
+
+#[test]
+fn the_users_keystroke_ends_the_wait() {
+    a_new_wait_after(|fx| fx.typed(T0 + 13_000), T0 + 30_000);
+}
+
+#[test]
+fn a_prompt_submit_ends_the_wait() {
+    a_new_wait_after(
+        |fx| {
+            fx.alerts
+                .observe_hook(WORKER, "UserPromptSubmit", T0 + 13_000);
+        },
+        T0 + 14_000,
+    );
+}
+
+#[test]
+fn a_busy_edge_ends_the_wait() {
+    a_new_wait_after(
+        |fx| {
+            fx.step(&[worker(Status::Busy)], T0 + 13_000);
+        },
+        T0 + 14_000,
+    );
+}
+
+#[test]
+fn a_finish_ends_the_wait() {
+    a_new_wait_after(
+        |fx| {
+            fx.divert(
+                &worker(Status::Idle),
+                ActivityLogKind::Finished,
+                Some("done"),
+                T0 + 13_000,
+            );
+        },
+        T0 + 14_000,
+    );
+}
+
+#[test]
+fn an_exit_ends_the_wait() {
+    let mut fx = fixture();
+    waiting_from(&mut fx, T0 + 10_000);
+    fx.divert(
+        &worker(Status::Exited),
+        ActivityLogKind::Exited,
+        None,
+        T0 + 12_000,
+    );
+    fx.step(&[worker(Status::Exited)], T0 + 12_000);
+    // Restarted straight onto a prompt, with no Busy edge.
+    fx.step(&[worker(Status::Starting)], T0 + 20_000);
+    fx.divert(
+        &worker(Status::Attention),
+        ActivityLogKind::NeedsInput,
+        None,
+        T0 + 21_000,
+    );
+    assert_eq!(
+        fx.statuses(),
+        ["needs_input", "exited_unexpectedly", "needs_input"]
+    );
+}
+
+#[test]
+fn other_hook_events_do_not_end_the_wait() {
+    let mut fx = fixture();
+    prompt_back(
+        &mut fx,
+        |fx| {
+            fx.alerts
+                .observe_hook(WORKER, "PermissionRequest", T0 + 13_000);
+        },
+        T0 + 14_000,
+    );
+    assert_eq!(fx.statuses(), ["needs_input"]);
+}
+
+const WAITING: &str = "\"fix-login\" is waiting for input.";
+
+/// A prompt at `T0 + 20 s` in a turn that began at `T0 + 9 s`.
+fn prompt_at_20s(fx: &mut Fixture) -> bool {
+    fx.step(&[worker(Status::Busy)], T0 + 9_000);
+    fx.divert(
+        &worker(Status::Attention),
+        ActivityLogKind::NeedsInput,
+        None,
+        T0 + 20_000,
+    )
+}
+
+#[test]
+fn a_prompt_the_user_is_answering_rides_along() {
+    let mut fx = fixture();
+    fx.typed(T0 + 15_000);
+    assert!(prompt_at_20s(&mut fx), "the user is not notified either");
+    assert_eq!(fx.only_notice(), (WAITING.into(), Priority::RideAlong));
+    // It waits for the Router's next wake batch, not past the window (#94).
+    assert!(!fx.queued()[0].is_immediate());
+}
+
+#[test]
+fn a_prompt_after_the_router_wrote_since_the_users_keystroke_wakes() {
+    let mut fx = fixture();
+    fx.typed(T0 + 15_000);
+    fx.store.touch_router(WORKER, T0 + 16_000).unwrap();
+    // The write started work, so the prompt is not the Router's own doing.
+    fx.step(&[worker(Status::Busy)], T0 + 17_000);
+    prompt_at_20s(&mut fx);
+    assert_eq!(fx.only_notice(), (WAITING.into(), Priority::Wake));
+}
+
+#[test]
+fn a_prompt_long_after_the_users_last_keystroke_wakes() {
+    let mut fx = fixture();
+    fx.typed(T0 - 10_000);
+    prompt_at_20s(&mut fx);
+    assert_eq!(fx.only_notice(), (WAITING.into(), Priority::Wake));
+    assert!(fx.queued()[0].is_immediate(), "#94");
+}
+
+#[test]
+fn a_ride_along_wait_is_reported_once_too() {
+    let mut fx = fixture();
+    fx.typed(T0 + 15_000);
+    prompt_at_20s(&mut fx);
+    fx.step(&[worker(Status::Attention)], T0 + 20_000);
+    fx.step(&[worker(Status::Idle)], T0 + 22_000);
+    fx.divert(
+        &worker(Status::Attention),
+        ActivityLogKind::NeedsInput,
+        None,
+        T0 + 24_000,
+    );
+    assert_eq!(fx.only_notice(), (WAITING.into(), Priority::RideAlong));
+}
+
 // --- Watchdog -------------------------------------------------------------
 
 fn stall_config(fx: &Fixture) {
