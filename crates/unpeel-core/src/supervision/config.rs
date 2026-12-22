@@ -26,6 +26,10 @@ pub struct SupervisorConfig {
     /// A Worker whose context is this full (percent of its model's window)
     /// when a turn ends is compacted by the Host (#64); `0`: never.
     pub compact_percent: u8,
+    /// The batch window (#94): an Inbox with nothing immediate pending
+    /// goes out once its oldest due item has waited this long; `0` keeps
+    /// the 2 s / 30 s debounce.
+    pub inbox_window_ms: u64,
 }
 
 /// One `supervisor_*` app-state key: the values it accepts and its default.
@@ -118,8 +122,17 @@ const COMPACT_PERCENT: SupervisorSetting = SupervisorSetting {
     allowed: "0, 25, 30, 40, 50, 60, or 70 (0 = off)",
 };
 
+/// Already in seconds: never scaled by seconds mode. The cap stays well
+/// under the health check's 15-minute "delivery due" limit.
+const INBOX_WINDOW_SECONDS: SupervisorSetting = SupervisorSetting {
+    key: "supervisor_inbox_window_seconds",
+    values: Values::Range(0, 600),
+    default: 120,
+    allowed: "a whole number of seconds from 0 to 600 (0 = no window)",
+};
+
 /// Every `supervisor_*` key, in `unpeel settings list` order.
-pub const SUPERVISOR_SETTINGS: [&SupervisorSetting; 10] = [
+pub const SUPERVISOR_SETTINGS: [&SupervisorSetting; 11] = [
     &STALL_MINUTES,
     &BLOCKED_MINUTES,
     &ESCALATE_MINUTES,
@@ -130,6 +143,7 @@ pub const SUPERVISOR_SETTINGS: [&SupervisorSetting; 10] = [
     &NOTIFY_STARTED,
     &INBOX_LOW_CONFIDENCE,
     &COMPACT_PERCENT,
+    &INBOX_WINDOW_SECONDS,
 ];
 
 impl SupervisorSetting {
@@ -229,6 +243,7 @@ pub fn config_from_state(state: &Value, seconds_mode: bool) -> SupervisorConfig 
         inbox_low_confidence: flag(&INBOX_LOW_CONFIDENCE),
         // The menu tops out at 70.
         compact_percent: u8::try_from(number(&COMPACT_PERCENT)).unwrap_or(0),
+        inbox_window_ms: number(&INBOX_WINDOW_SECONDS) * 1_000,
     }
 }
 
@@ -259,6 +274,7 @@ mod tests {
                 notify_started: false,
                 inbox_low_confidence: true,
                 compact_percent: 40,
+                inbox_window_ms: 120_000,
             }
         );
         assert_eq!(SupervisorConfig::default(), config);
@@ -278,10 +294,17 @@ mod tests {
                 "supervisor_notify_started": true,
                 "supervisor_inbox_low_confidence": false,
                 "supervisor_compact_percent": 60,
+                "supervisor_inbox_window_seconds": 600,
             }),
             false,
         );
         assert_eq!(config.compact_percent, 60);
+        assert_eq!(config.inbox_window_ms, 600_000);
+        let today = config_from_state(
+            &serde_json::json!({ "supervisor_inbox_window_seconds": 0 }),
+            false,
+        );
+        assert_eq!(today.inbox_window_ms, 0, "0 keeps the 2 s / 30 s debounce");
         let off = config_from_state(
             &serde_json::json!({ "supervisor_compact_percent": 0 }),
             false,
@@ -312,10 +335,22 @@ mod tests {
                 "supervisor_notify_started": "yes",
                 "supervisor_inbox_low_confidence": 0,
                 "supervisor_compact_percent": 10,
+                "supervisor_inbox_window_seconds": 601,
             }),
             false,
         );
         assert_eq!(config, SupervisorConfig::default());
+        for junk in [
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!("60"),
+        ] {
+            let config = config_from_state(
+                &serde_json::json!({ "supervisor_inbox_window_seconds": junk }),
+                false,
+            );
+            assert_eq!(config.inbox_window_ms, 120_000, "{junk}");
+        }
         // Below 25 would compact every turn: the startup context comes back
         // after a compaction.
         for junk in [
@@ -344,7 +379,9 @@ mod tests {
         assert_eq!(config.blocked_ms, 10_000);
         assert_eq!(config.escalate_ms, 5_000);
         assert_eq!(config.max_turn_ms, 30_000);
-        // Counts and rates are not minute settings.
+        // Counts and rates are not minute settings, and the window is
+        // already in seconds.
+        assert_eq!(config.inbox_window_ms, 120_000);
         assert_eq!(config.max_children, 8);
         assert_eq!(config.max_spawns_per_minute, 6);
     }
@@ -369,6 +406,7 @@ mod tests {
                 "supervisor_notify_started",
                 "supervisor_inbox_low_confidence",
                 "supervisor_compact_percent",
+                "supervisor_inbox_window_seconds",
             ]
         );
         assert!(SupervisorSetting::named("supervisor_bogus").is_none());
@@ -414,6 +452,11 @@ mod tests {
                 ],
                 vec!["10", "24", "45", "80", "forty"],
             ),
+            (
+                "supervisor_inbox_window_seconds",
+                vec![("0", json!(0)), ("120", json!(120)), ("600", json!(600))],
+                vec!["601", "-1", "1.5", "two"],
+            ),
         ] {
             let setting = setting(key);
             for (raw, value) in good {
@@ -454,6 +497,14 @@ mod tests {
         assert_eq!(
             setting("supervisor_compact_percent").effective(Some(&json!(10))),
             json!(40)
+        );
+        assert_eq!(
+            setting("supervisor_inbox_window_seconds").effective(None),
+            json!(120)
+        );
+        assert_eq!(
+            setting("supervisor_inbox_window_seconds").effective(Some(&json!(0))),
+            json!(0)
         );
     }
 

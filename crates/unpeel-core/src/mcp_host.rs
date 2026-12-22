@@ -1817,7 +1817,7 @@ fn base_sessions_tool_definition() -> Value {
                 "next_steps": { "type": "array", "items": { "type": "string" }, "description": "report: suggested follow-ups" },
                 "preset": { "type": "string", "description": "create: preset id or label" },
                 "command": { "type": "string", "description": "create: command instead of a preset" },
-                "cwd": { "type": "string", "description": "create: working directory (default: yours)" },
+                "cwd": { "type": "string", "description": "create: working dir (default: yours)" },
                 "project_id": { "type": "string", "description": "create: sidebar project (default: yours)" },
                 "label": { "type": "string", "description": "create: sidebar title" },
                 "help_for": { "type": "string", "description": "help: docs for one action only" },
@@ -2274,7 +2274,8 @@ pub(crate) fn legacy_sessions_tool_definitions() -> Vec<Value> {
         json!({
             "name": "report_to_group",
             // Fork-only: a Worker's or a Run's report to the Super Agent (ADR 0010),
-            // and its address (#82); ride-along promotion (#83, #85).
+            // and its address (#82); ride-along promotion (#83, #85); the
+            // batch window (#94).
             "description": "Send a structured update or final result to another session. \
         The ordinary write policy applies, regardless of sidebar group, except that while a \
         Host runs a report to the Super Agent from its Worker or a Scheduled Task's Run needs no \
@@ -2284,7 +2285,8 @@ pub(crate) fn legacy_sessions_tool_definitions() -> Vec<Value> {
         the Super Agent's row \"super_agent\": true. \
         While a Host runs the report queues in the target's Inbox (see inbox): an update or \
         progress report rides along with the next batch, or goes out by itself after 15 \
-        minutes. A Worker's progress report is a mid-turn note: unlike update, it is not the \
+        minutes; a done report waits up to the Inbox's batch window (2 minutes by default) \
+        unless deliver is \"now\". A Worker's progress report is a mid-turn note: unlike update, it is not the \
         turn's result, so the Super Agent still gets the Worker's Finished notice. \
         With no Host running the report is typed at once, and it fails like \
         send_text with 'Not sent (typing)' or 'Not sent (draft)' while the user is typing there \
@@ -2307,6 +2309,7 @@ pub(crate) fn legacy_sessions_tool_definitions() -> Vec<Value> {
                     "blockers": { "type": "array", "items": { "type": "string" }, "description": "Blocking issues or missing approvals/context." },
                     "questions": { "type": "array", "items": { "type": "string" }, "description": "Questions that need peer/user input." },
                     "next_steps": { "type": "array", "items": { "type": "string" }, "description": "Suggested follow-up steps." },
+                    "deliver": { "type": "string", "description": "\"now\": the recipient (or the user) is waiting on this, so it skips the Inbox's batch window and takes everything pending with it. Other values are ignored. A blocked report or one with questions goes at once anyway." },
                     "submit": { "type": "boolean", "description": "Press Enter after sending the report (default true)." },
                 },
                 "required": ["session_id", "summary"],
@@ -5022,6 +5025,11 @@ mod tests {
         )
         .expect("scoped sessions help");
         assert!(report.contains("15 minutes"), "{report}");
+        // Fork-only (#94): deliver "now" skips the batch window.
+        assert!(
+            report.contains("- deliver (string)") && report.contains("waiting on this"),
+            "{report}"
+        );
 
         let agents_help_text =
             run_tool("agents", &json!({ "action": "help" })).expect("agents help");

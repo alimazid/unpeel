@@ -179,6 +179,7 @@ impl Alert {
             summary: self.text.clone(),
             body: String::new(),
             dedupe_key: Some(format!("health:{}:{}", self.key, self.since)),
+            deliver_now: false,
         }
     }
 }

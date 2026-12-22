@@ -92,6 +92,7 @@ fn router(running: bool, inbox: PendingStats) -> Facts {
             running,
             inbox,
             hold: Some("busy".into()),
+            inbox_window_ms: 2 * MIN,
         }),
         ..Facts::default()
     }
@@ -545,6 +546,8 @@ fn pending(oldest_at: u64, oldest_wake_at: Option<u64>) -> PendingStats {
         wake: oldest_wake_at.is_some(),
         oldest_at: Some(oldest_at),
         oldest_wake_at,
+        // Due at once, whatever the batch window (#94).
+        oldest_immediate_at: oldest_wake_at,
         newest_at: Some(oldest_at),
     }
 }
@@ -597,6 +600,33 @@ fn ride_along_items_are_due_once_promoted() {
     )
     .0;
     let (_, raised) = checks(&mixed, running, &[T0 + 20 * MIN]);
+    assert_eq!(raised.len(), 1, "{raised:?}");
+}
+
+#[test]
+fn an_item_the_batch_window_holds_is_due_only_once_the_window_ends() {
+    let running = checks(
+        &router(true, PendingStats::default()),
+        HealthState::default(),
+        &[T0 - MIN],
+    )
+    .0;
+    let windowed = PendingStats {
+        oldest_immediate_at: None,
+        ..pending(T0, Some(T0))
+    };
+    let facts = router(true, windowed);
+    let facts = Facts {
+        router: facts.router.map(|router| RouterFacts {
+            inbox_window_ms: 10 * MIN,
+            ..router
+        }),
+        ..facts
+    };
+    // Due at T0 + 10 min, so late only at T0 + 25 min.
+    let (state, raised) = checks(&facts, running, &[T0 + 15 * MIN, T0 + 24 * MIN]);
+    assert!(raised.is_empty(), "{raised:?}");
+    let (_, raised) = checks(&facts, state, &[T0 + 25 * MIN]);
     assert_eq!(raised.len(), 1, "{raised:?}");
 }
 

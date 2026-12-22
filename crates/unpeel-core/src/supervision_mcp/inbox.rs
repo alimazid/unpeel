@@ -74,6 +74,11 @@ const PROMOTION_NOT_SHOWN: &[&str] = &[
     "unconfirmed",
 ];
 
+/// The hold word of the batch window (#94, `unpeel-serve`
+/// `inbox_rules::HoldReason::Window`): it clears by itself, but a report
+/// result says it, since it can last minutes.
+const WINDOW_HOLD: &str = "window";
+
 /// The error both `report` paths give for a status it doesn't accept.
 pub(super) fn check_report_status(status: &str) -> Result<(), String> {
     if REPORT_STATUSES.contains(&status) {
@@ -124,7 +129,10 @@ pub(super) fn report_item(args: &Value, caller: &Caller<'_>) -> Result<NewItem, 
             sections.push(format!("{title}:\n{}", lines.join("\n")));
         }
     }
-    let wakes = WAKE_STATUSES.contains(&status) || asks_questions;
+    // Someone waits on a report that asks questions too; the mark is stored
+    // because the questions are not (#94).
+    let deliver_now = deliver_now(args) || asks_questions;
+    let wakes = WAKE_STATUSES.contains(&status) || deliver_now;
     Ok(NewItem {
         sender: Sender::Session(caller.id.to_owned()),
         kind: ItemKind::Report,
@@ -139,7 +147,17 @@ pub(super) fn report_item(args: &Value, caller: &Caller<'_>) -> Result<NewItem, 
         summary: summary.to_owned(),
         body: sections.join("\n\n"),
         dedupe_key: None,
+        deliver_now,
     })
+}
+
+/// `deliver: "now"`: the recipient (or the user) is waiting on this. Any
+/// other value is ignored, never an error, so later values stay safe to
+/// send to this Host (#94).
+fn deliver_now(args: &Value) -> bool {
+    args.get("deliver")
+        .and_then(Value::as_str)
+        .is_some_and(|deliver| deliver.trim().eq_ignore_ascii_case("now"))
 }
 
 /// An optional array of strings, blanks dropped (as upstream's report).
@@ -304,6 +322,7 @@ fn message_item(args: &Value, caller: &Caller<'_>) -> Result<NewItem, String> {
         summary: summary.trim().to_owned(),
         body: body.trim().to_owned(),
         dedupe_key: None,
+        deliver_now: false,
     })
 }
 
@@ -311,10 +330,13 @@ fn message_item(args: &Value, caller: &Caller<'_>) -> Result<NewItem, String> {
 /// delivery}`.
 fn queue(home: &Home, target_id: &str, item: NewItem, what: &str) -> Result<Value, String> {
     let queued = home.inbox.enqueue(target_id, item, home.now_ms)?;
-    let delivery = delivery(
-        home.inbox.has_wake_pending(target_id),
-        home.inbox.hold(target_id).as_ref(),
-    );
+    let stats = home.inbox.pending_stats(target_id);
+    // The window holds nothing once an immediate item is pending (#94).
+    let hold = home
+        .inbox
+        .hold(target_id)
+        .filter(|hold| stats.oldest_immediate_at.is_none() || hold.reason != WINDOW_HOLD);
+    let delivery = delivery(stats.wake, hold.as_ref());
     let mut result = json!({
         "queued": true,
         "session_id": target_id,
@@ -419,6 +441,8 @@ pub(super) fn schema_properties() -> Vec<(&'static str, Value)> {
     vec![
         ("item_id", json!({ "type": "string" })),
         ("ack_through", json!({ "type": "string" })),
+        // `report`'s (#94); `help` explains it.
+        ("deliver", json!({ "type": "string" })),
     ]
 }
 
@@ -435,7 +459,11 @@ pub(super) fn help_doc() -> Vec<(String, Value)> {
             (when_idle or held:<reason>); status done or blocked, or questions, wakes the \
             target, while update and progress ride along with the next batch, or go out by \
             themselves once the oldest has waited 15 minutes (submit is \
-            ignored). A report to the Super Agent from its Worker, or from a Scheduled Task's \
+            ignored). A waking item nobody waits on (a done report, a Worker's Finished notice) \
+            waits in a batch window until the oldest has waited \
+            supervisor_inbox_window_seconds (default 120; hold: window), so items close together \
+            arrive as one batch; a blocked report, questions, a message, a task, an alert, or a \
+            report with deliver \"now\" goes out at once with everything pending. A report to the Super Agent from its Worker, or from a Scheduled Task's \
             Run, needs no approval.",
             "inputSchema": {
                 "type": "object",
@@ -520,6 +548,47 @@ mod tests {
         assert!(error.contains("update, progress, done, blocked"), "{error}");
         let error = report_item(&json!({ "summary": "s", "proof": "one" }), &caller()).unwrap_err();
         assert!(error.contains("'proof'"), "{error}");
+    }
+
+    #[test]
+    fn deliver_now_marks_a_report_immediate_and_any_other_value_is_ignored() {
+        let marked = |args: Value| {
+            let item = report_item(&args, &caller()).unwrap();
+            (item.deliver_now, item.priority)
+        };
+        assert_eq!(
+            marked(json!({ "summary": "s", "status": "done" })),
+            (false, Priority::Wake)
+        );
+        assert_eq!(
+            marked(json!({ "summary": "s", "status": "done", "deliver": "now" })),
+            (true, Priority::Wake)
+        );
+        // Someone is waiting on it: even an update wakes the target.
+        assert_eq!(
+            marked(json!({ "summary": "s", "status": "update", "deliver": " now " })),
+            (true, Priority::Wake)
+        );
+        // A report that asks questions is marked too, so the mark outlives
+        // a Host restart.
+        assert_eq!(
+            marked(json!({ "summary": "s", "questions": ["which db?"] })),
+            (true, Priority::Wake)
+        );
+        // Unknown values are ignored, never an error: queued as if absent.
+        for deliver in [
+            json!("later"),
+            json!("NOW!"),
+            json!(""),
+            json!(42),
+            json!(null),
+        ] {
+            assert_eq!(
+                marked(json!({ "summary": "s", "status": "update", "deliver": deliver })),
+                (false, Priority::RideAlong),
+                "{deliver}"
+            );
+        }
     }
 
     #[test]
@@ -789,6 +858,20 @@ mod tests {
     }
 
     #[test]
+    fn a_report_held_by_the_batch_window_says_so_until_an_immediate_one_comes() {
+        let home = TestHome::new().worker("w1", true, WorkerOrigin::Created, 1);
+        report_from(&home, "w1", ROUTER, "done").unwrap();
+        home.inbox
+            .set_hold(ROUTER, hold("window").as_ref())
+            .unwrap();
+        let queued = report_from(&home, "w1", ROUTER, "done").unwrap();
+        assert_eq!(queued["delivery"], "held:window");
+        // An immediate item ends the window's hold: everything goes.
+        let queued = report_from(&home, "w1", ROUTER, "blocked").unwrap();
+        assert_eq!(queued["delivery"], "when_idle");
+    }
+
+    #[test]
     fn a_workers_report_to_its_router_skips_the_approval_prompt() {
         let home = TestHome::new().worker("w1", true, WorkerOrigin::Created, 1);
         let queued = report_from(&home, "w1", ROUTER, "done").unwrap();
@@ -889,7 +972,7 @@ mod tests {
     #[test]
     fn the_inbox_parameters_are_advertised_tersely() {
         let names: Vec<&str> = schema_properties().iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["item_id", "ack_through"]);
+        assert_eq!(names, ["item_id", "ack_through", "deliver"]);
         let (action, doc) = &help_doc()[0];
         assert_eq!(action, "inbox");
         let params = doc["inputSchema"]["properties"].as_object().unwrap();
@@ -897,5 +980,9 @@ mod tests {
         // Ride-along promotion (#83) is told here, not in the report result.
         let description = doc["description"].as_str().unwrap();
         assert!(description.contains("15 minutes"), "{description}");
+        // The batch window (#94) and its hold word.
+        for told in ["supervisor_inbox_window_seconds", "window", "deliver"] {
+            assert!(description.contains(told), "{told}: {description}");
+        }
     }
 }

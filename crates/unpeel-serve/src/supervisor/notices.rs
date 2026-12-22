@@ -12,7 +12,7 @@ use crate::sessions::{SessionRow, Status};
 
 /// Must equal `supervision_mcp::workers::cards::FINISHED_STATUS`.
 pub const FINISHED_STATUS: &str = "finished";
-pub const NEEDS_INPUT_STATUS: &str = "needs_input";
+pub use unpeel_core::session_inbox::NEEDS_INPUT_STATUS;
 pub const EXITED_STATUS: &str = "exited";
 pub const STARTED_STATUS: &str = "started";
 pub const COMPACTED_STATUS: &str = "compacted";
@@ -202,6 +202,7 @@ fn lifecycle(
         summary,
         body: body.unwrap_or_default().to_owned(),
         dedupe_key: None,
+        deliver_now: false,
     }
 }
 

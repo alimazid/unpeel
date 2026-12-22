@@ -58,6 +58,7 @@ fn router(rows: &[SessionRow], session_id: String) -> RouterFacts {
         running: rows.iter().any(|row| row.id == session_id && row.running),
         inbox: store.pending_stats(&session_id),
         hold: store.hold(&session_id).map(|hold| hold.reason),
+        inbox_window_ms: unpeel_core::supervision::load_config().inbox_window_ms,
         session_id,
     }
 }

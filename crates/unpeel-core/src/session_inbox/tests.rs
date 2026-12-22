@@ -19,6 +19,7 @@ fn report(from: &str, summary: &str) -> NewItem {
         summary: summary.into(),
         body: format!("details of {summary}"),
         dedupe_key: None,
+        deliver_now: false,
     }
 }
 
@@ -117,6 +118,7 @@ fn host_notice(about: &str, event: &str, key: Option<&str>) -> NewItem {
         summary: format!("{about} {event}"),
         body: String::new(),
         dedupe_key: key.map(str::to_owned),
+        deliver_now: false,
     }
 }
 
@@ -335,13 +337,13 @@ fn summaries(items: &[InboxItem]) -> Vec<&str> {
 #[test]
 fn only_a_wake_item_is_wake_pending_but_a_claim_carries_everything() {
     let (_tmp, store) = store();
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     assert!(store.claim_batch("router", 1).unwrap().is_none());
 
     store.enqueue("router", progress("w1", "p1"), 1).unwrap();
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     store.enqueue("router", report("w1", "r1"), 2).unwrap();
-    assert!(store.has_wake_pending("router"));
+    assert!(store.pending_stats("router").wake);
     store.enqueue("router", progress("w2", "p2"), 3).unwrap();
 
     let batch = store.claim_batch("router", 10).unwrap().unwrap();
@@ -418,7 +420,7 @@ fn an_item_left_in_both_pending_and_delivered_counts_as_delivered() {
         store.root.join("router/pending").join(&name),
     )
     .unwrap();
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     assert!(store.claim_batch("router", 4).unwrap().is_none());
     assert!(!store.root.join("router/pending").join(&name).exists());
 }
@@ -560,7 +562,7 @@ fn move_pending_returns_a_stopped_workers_undelivered_items_to_its_router_as_rid
         .iter()
         .all(|item| item.priority == Priority::RideAlong && item.about.as_deref() == Some("w1")));
     // Ride-along only: they wait for the Router's next wake batch.
-    assert!(!store.has_wake_pending("router"));
+    assert!(!store.pending_stats("router").wake);
     assert_eq!(store.move_pending("w1", "router").unwrap(), 0);
     assert_eq!(store.move_pending("router", "router").unwrap(), 0);
 }
@@ -605,7 +607,7 @@ fn a_router_switch_hands_its_pending_items_over_as_they_were() {
     assert_eq!(handed[0].priority, Priority::Wake);
     assert_eq!(handed[1].priority, Priority::RideAlong);
     assert!(handed.iter().all(|item| item.about.is_none()));
-    assert!(store.has_wake_pending("new"));
+    assert!(store.pending_stats("new").wake);
     assert_eq!(store.hand_over_pending("new", "new", |_| false).unwrap(), 0);
 }
 
@@ -724,6 +726,7 @@ fn pending_stats_count_items_and_spot_a_wake_item() {
             wake: false,
             oldest_at: Some(100),
             oldest_wake_at: None,
+            oldest_immediate_at: None,
             newest_at: Some(250),
         }
     );
@@ -738,6 +741,160 @@ fn pending_stats_count_items_and_spot_a_wake_item() {
     );
     store.ack_through("router", &done.item_id, 500).unwrap();
     assert_eq!(store.pending_stats("router"), PendingStats::default());
+}
+
+/// #94: what goes out at once, past the batch window. Each row is queued
+/// and read back from disk, so the marker is what a restarted Host sees.
+#[test]
+fn an_item_is_immediate_when_someone_is_waiting_on_it() {
+    let (_tmp, store) = store();
+    let from_worker = |kind, status: Option<&str>| NewItem {
+        kind,
+        status: status.map(str::to_owned),
+        ..report("w1", "r")
+    };
+    let rows: Vec<(&str, NewItem, bool)> = vec![
+        (
+            "a done report",
+            from_worker(ItemKind::Report, Some("done")),
+            false,
+        ),
+        (
+            "an update report that wakes",
+            from_worker(ItemKind::Report, Some("update")),
+            false,
+        ),
+        (
+            "a blocked report",
+            from_worker(ItemKind::Report, Some("blocked")),
+            true,
+        ),
+        (
+            "a done report marked deliver now",
+            NewItem {
+                deliver_now: true,
+                ..report("w1", "answers")
+            },
+            true,
+        ),
+        ("a message", from_worker(ItemKind::Message, None), true),
+        ("a task", from_worker(ItemKind::Task, None), true),
+        ("a handover", from_worker(ItemKind::Handover, None), true),
+        (
+            "a Host report (the health check)",
+            NewItem {
+                sender: Sender::Host,
+                ..report("w1", "a Run failed")
+            },
+            true,
+        ),
+        (
+            "a watchdog alarm",
+            NewItem {
+                kind: ItemKind::Watchdog,
+                ..host_notice("w1", "stalled", None)
+            },
+            true,
+        ),
+        (
+            "an unexpected exit",
+            NewItem {
+                kind: ItemKind::Watchdog,
+                ..host_notice("w1", "exited_unexpectedly", None)
+            },
+            true,
+        ),
+        (
+            "a Worker waiting for input",
+            host_notice("w1", "needs_input", None),
+            true,
+        ),
+        (
+            "a Worker finished",
+            host_notice("w1", "finished", None),
+            false,
+        ),
+        (
+            "a Worker compacted",
+            host_notice("w1", "compacted", None),
+            false,
+        ),
+        // Ride-along items keep their own timing, whatever they are.
+        (
+            "a task moved over to ride along",
+            NewItem {
+                priority: Priority::RideAlong,
+                ..from_worker(ItemKind::Task, None)
+            },
+            false,
+        ),
+        (
+            "a ride-along report marked deliver now",
+            NewItem {
+                priority: Priority::RideAlong,
+                deliver_now: true,
+                ..progress("w1", "halfway")
+            },
+            false,
+        ),
+    ];
+    for (name, new, immediate) in rows {
+        let queued = store.enqueue("router", new, 1).unwrap();
+        let stored = store.item("router", &queued.item_id).unwrap().unwrap();
+        assert_eq!(stored.is_immediate(), immediate, "{name}");
+    }
+}
+
+#[test]
+fn an_item_stored_before_the_marker_reads_as_not_marked() {
+    let (_tmp, store) = store();
+    let queued = store.enqueue("router", report("w1", "r"), 1).unwrap();
+    let path = store
+        .root
+        .join("router/pending")
+        .join(format!("{}.json", queued.item_id));
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !stored.contains("deliver_now"),
+        "unmarked items stay as they were: {stored}"
+    );
+    let item = store.item("router", &queued.item_id).unwrap().unwrap();
+    assert!(!item.deliver_now && !item.is_immediate());
+    let marked = store
+        .enqueue(
+            "router",
+            NewItem {
+                deliver_now: true,
+                ..report("w1", "r")
+            },
+            2,
+        )
+        .unwrap();
+    let listed = store.list("router").unwrap();
+    let header = listed
+        .pending
+        .iter()
+        .find(|h| h.id == marked.item_id)
+        .unwrap();
+    assert!(header.deliver_now, "sessions inbox shows the marker");
+}
+
+#[test]
+fn pending_stats_spot_the_oldest_immediate_item() {
+    let (_tmp, store) = store();
+    store.enqueue("router", report("w1", "done"), 100).unwrap();
+    assert_eq!(store.pending_stats("router").oldest_immediate_at, None);
+    let blocked = NewItem {
+        status: Some("blocked".into()),
+        ..report("w2", "stuck")
+    };
+    store.enqueue("router", blocked.clone(), 300).unwrap();
+    store.enqueue("router", blocked, 500).unwrap();
+    let stats = store.pending_stats("router");
+    assert_eq!(
+        (stats.oldest_wake_at, stats.oldest_immediate_at),
+        (Some(100), Some(300))
+    );
 }
 
 #[test]
