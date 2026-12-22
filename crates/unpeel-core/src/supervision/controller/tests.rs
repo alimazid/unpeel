@@ -220,6 +220,7 @@ fn switching_the_router_hands_the_old_routers_queue_to_the_new_one() {
         summary: "login fixed".into(),
         body: String::new(),
         dedupe_key: None,
+        deliver_now: false,
     };
     home.inbox.enqueue("router-1", report, 150).unwrap();
 
@@ -284,6 +285,7 @@ fn clear_drops_the_undelivered_router_instructions_and_keeps_the_rest() {
                 summary: "a Worker's result".into(),
                 body: String::new(),
                 dedupe_key: None,
+                deliver_now: false,
             },
             150,
         )

@@ -33,6 +33,9 @@ pub enum HoldReason {
     Quiet,
     /// Items are still arriving.
     Debounce,
+    /// Nothing immediate is pending, and the oldest due item has not
+    /// waited `supervisor_inbox_window_seconds` yet (#94).
+    Window,
     /// `supervisor_max_deliveries_per_hour` reached.
     Budget,
     /// The input line changed since the idle baseline: maybe a draft.
@@ -61,6 +64,7 @@ impl HoldReason {
             Self::RideAlong => "ride_along",
             Self::Quiet => "quiet",
             Self::Debounce => "debounce",
+            Self::Window => "window",
             Self::Budget => "budget",
             Self::Draft => "draft",
             Self::Snapshot => "snapshot",
@@ -201,18 +205,41 @@ pub struct Timing {
     pub now: u64,
     pub oldest_at: Option<u64>,
     pub newest_at: Option<u64>,
+    /// When the batch window started: the oldest wake item's queue time;
+    /// `None` once ride-along items were promoted by age, which are due.
+    pub window_from: Option<u64>,
+    /// The oldest immediate item, which skips the window.
+    pub oldest_immediate_at: Option<u64>,
+    /// `supervisor_inbox_window_seconds` in ms; `0`: no window.
+    pub window_ms: u64,
     /// Pastes into this target in the last hour.
     pub deliveries_last_hour: usize,
     pub max_deliveries_per_hour: u32,
 }
 
-/// Debounce, then the hourly budget (§4.2).
+/// The batch window or the debounce, then the hourly budget (§4.2, #94).
+/// With no window, the debounce counts its 30 s from the oldest item, as
+/// before the window. With one, a due window sends everything; otherwise an
+/// immediate item sends it after the debounce, its 30 s counted from the
+/// oldest immediate item.
 pub fn send_hold(timing: &Timing) -> Option<HoldReason> {
     let age = |at: Option<u64>| at.map_or(u64::MAX, |at| timing.now.saturating_sub(at));
-    let settled =
-        age(timing.newest_at) >= DEBOUNCE_NEWEST_MS || age(timing.oldest_at) >= DEBOUNCE_OLDEST_MS;
-    if !settled {
-        return Some(HoldReason::Debounce);
+    let debounce = |oldest: Option<u64>| {
+        let settled =
+            age(timing.newest_at) >= DEBOUNCE_NEWEST_MS || age(oldest) >= DEBOUNCE_OLDEST_MS;
+        (!settled).then_some(HoldReason::Debounce)
+    };
+    let wait = if timing.window_ms == 0 {
+        debounce(timing.oldest_at)
+    } else if age(timing.window_from) >= timing.window_ms {
+        None
+    } else if timing.oldest_immediate_at.is_some() {
+        debounce(timing.oldest_immediate_at)
+    } else {
+        Some(HoldReason::Window)
+    };
+    if wait.is_some() {
+        return wait;
     }
     let budget = usize::try_from(timing.max_deliveries_per_hour).unwrap_or(usize::MAX);
     (timing.deliveries_last_hour >= budget).then_some(HoldReason::Budget)
@@ -499,6 +526,7 @@ mod tests {
             assert!(reason.ends_idle_episode(), "{reason:?}");
         }
         for reason in [
+            HoldReason::Window,
             HoldReason::PolicyDeny,
             HoldReason::NoAgentAuthority,
             HoldReason::LowConfidence,
@@ -532,14 +560,97 @@ mod tests {
         );
     }
 
+    /// No batch window: today's timing (#94's `0`).
     fn timing(oldest_age: u64, newest_age: u64, deliveries: usize) -> Timing {
         Timing {
             now: NOW,
             oldest_at: Some(NOW - oldest_age),
             newest_at: Some(NOW - newest_age),
+            window_from: Some(NOW - oldest_age),
+            oldest_immediate_at: None,
+            window_ms: 0,
             deliveries_last_hour: deliveries,
             max_deliveries_per_hour: 60,
         }
+    }
+
+    const WINDOW: u64 = 120_000;
+
+    /// Only windowed items, the oldest due one `due_age` old.
+    fn windowed(due_age: u64, newest_age: u64) -> Timing {
+        Timing {
+            window_from: Some(NOW - due_age),
+            window_ms: WINDOW,
+            ..timing(due_age, newest_age, 0)
+        }
+    }
+
+    #[test]
+    fn windowed_items_wait_until_the_oldest_due_one_has_waited_the_window() {
+        assert_eq!(
+            send_hold(&windowed(WINDOW - 1, 60_000)),
+            Some(HoldReason::Window)
+        );
+        // A lone item waits the window too, not just the 2 s debounce.
+        assert_eq!(send_hold(&windowed(5_000, 5_000)), Some(HoldReason::Window));
+        // Once due, the batch goes, even with an item just queued.
+        assert_eq!(send_hold(&windowed(WINDOW, 100)), None);
+        // An older ride-along item does not start the window early.
+        let older_ride_along = Timing {
+            oldest_at: Some(NOW - 5 * WINDOW),
+            ..windowed(WINDOW - 1, 100)
+        };
+        assert_eq!(send_hold(&older_ride_along), Some(HoldReason::Window));
+        // Ride-along items promoted by age are already due.
+        let promoted = Timing {
+            window_from: None,
+            ..windowed(0, 0)
+        };
+        assert_eq!(send_hold(&promoted), None);
+        // The hourly budget still caps a due batch.
+        let spent = Timing {
+            deliveries_last_hour: 60,
+            ..windowed(WINDOW, 100)
+        };
+        assert_eq!(send_hold(&spent), Some(HoldReason::Budget));
+    }
+
+    #[test]
+    fn an_immediate_item_takes_everything_after_the_burst_debounce() {
+        let immediate = |immediate_age: u64, newest_age: u64| Timing {
+            oldest_immediate_at: Some(NOW - immediate_age),
+            ..windowed(60_000, newest_age)
+        };
+        assert_eq!(send_hold(&immediate(2_000, 2_000)), None);
+        assert_eq!(
+            send_hold(&immediate(5_000, 1_999)),
+            Some(HoldReason::Debounce)
+        );
+        // The 30 s cap counts from the oldest immediate item, not the
+        // oldest windowed one.
+        assert_eq!(send_hold(&immediate(30_000, 100)), None);
+        assert_eq!(
+            send_hold(&immediate(29_999, 100)),
+            Some(HoldReason::Debounce)
+        );
+        // A batch the window already made due never waits on the debounce.
+        let due = Timing {
+            oldest_immediate_at: Some(NOW - 100),
+            ..windowed(WINDOW, 100)
+        };
+        assert_eq!(send_hold(&due), None);
+    }
+
+    #[test]
+    fn a_zero_window_keeps_the_old_debounce_from_the_oldest_item() {
+        let zero = |oldest_age: u64, newest_age: u64| Timing {
+            oldest_immediate_at: Some(NOW - 100),
+            window_from: Some(NOW - 100),
+            ..timing(oldest_age, newest_age, 0)
+        };
+        assert_eq!(send_hold(&zero(30_000, 100)), None);
+        assert_eq!(send_hold(&zero(29_999, 100)), Some(HoldReason::Debounce));
+        assert_eq!(send_hold(&zero(5_000, 2_000)), None);
     }
 
     #[test]
@@ -633,5 +744,6 @@ mod tests {
         assert_eq!(HoldReason::PolicyDeny.word(), "policy_deny");
         assert_eq!(HoldReason::NoBracketedPaste.word(), "no_bracketed_paste");
         assert_eq!(HoldReason::RideAlong.word(), "ride_along");
+        assert_eq!(HoldReason::Window.word(), "window");
     }
 }

@@ -35,6 +35,9 @@ is a Session you started, or one the user handed to you.
 
 - Worker reports, Worker replies, questions and Unpeel's alerts arrive in your
   Inbox by themselves, pasted as one batch when you are idle.
+- FYI items (a `done` report, a "finished" notice) can arrive up to the batch
+  window (2 minutes) late. A Worker or Run sending an answer you or the user
+  are waiting on should report with `deliver: "now"` (`unpeel report --now`).
 - Never wait or poll. `agents wait` and `sessions wait_for_text` are capped
   at 5 seconds for you. When nothing is left to do, end your turn.
 - A batch starts with `[unpeel inbox for id:… · batch <id> …]` and ends with

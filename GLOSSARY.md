@@ -154,6 +154,14 @@ idle and nobody is typing into it. A Worker reaches its Router only through
 the Router's Inbox; so does a Run's report, with no approval prompt.
 _Avoid_: queue, mailbox, message buffer
 
+**Batch Window**:
+How long an Inbox holds items nobody is waiting on (a finished report, a
+Worker's Finished notice) so that items close together arrive as one batch:
+two minutes by default. An **immediate** item, one someone is waiting on (a
+question, a block, a task, an alert, or a report marked `deliver: "now"`),
+ends the wait and takes everything pending with it.
+_Avoid_: debounce (the 2-second wait for a burst to settle), delay, throttle
+
 **Health Check**:
 The Host's look, every five minutes, for Scheduled Tasks and a Router that
 went wrong without anyone being told: a failed or skipped Run, a Run left

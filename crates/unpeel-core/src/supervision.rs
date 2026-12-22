@@ -838,6 +838,7 @@ mod tests {
             summary: summary.into(),
             body: String::new(),
             dedupe_key: None,
+            deliver_now: false,
         }
     }
 

@@ -361,6 +361,10 @@ class Home:
             "presets": [],
             "active_tabs": {},
             "pinned_sessions": {},
+            # Fork-only (#94): no Inbox batch window, so a case that waits on
+            # a `done` report keeps its timing. `super_agent_inbox_window`
+            # sets its own.
+            "supervisor_inbox_window_seconds": 0,
         }
         state.update(overrides)
         with open(self.path("app-state.json"), "w") as handle:

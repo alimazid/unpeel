@@ -37,6 +37,7 @@ Script this workspace's allowlisted settings:
   supervisor_notify_started            true | false
   supervisor_inbox_low_confidence      true | false
   supervisor_compact_percent           0 | 25 | 30 | 40 | 50 | 60 | 70 (compact Workers; 0 = off)
+  supervisor_inbox_window_seconds      0-600 (Inbox batch window, default 120; 0 = off)
 
 The Sessions and Browser MCP gates are captured when a Session launches.
 Start or restart a Session after changing either of them.";
@@ -546,6 +547,10 @@ mod tests {
                 "0, 5, 10, 15, 20, 30, or 60",
             ),
             (["set", "supervisor_notify_started", "yes"], "true or false"),
+            (
+                ["set", "supervisor_inbox_window_seconds", "601"],
+                "from 0 to 600",
+            ),
         ] {
             let error = parse_command(&args(&raw)).unwrap_err();
             assert!(
@@ -553,6 +558,10 @@ mod tests {
                 "{raw:?}: {error}"
             );
         }
+        // Fork-only (#94): the batch window, in seconds.
+        let window = SettingKey::parse("supervisor_inbox_window_seconds").unwrap();
+        assert_eq!(window.read(&Map::new()), Value::from(120), "the default");
+        assert!(parse_command(&args(&["set", "supervisor_inbox_window_seconds", "0"])).is_ok());
         assert!(parse_command(&args(&["get", "supervisor_bogus"]))
             .unwrap_err()
             .contains("supervisor_max_children"));

@@ -493,10 +493,13 @@ time):
    when the gate last opened (`Facts::wake_gate_opens_at_ms`).
 4. **Router down.** A Router mark whose Session is not running.
 5. **Inbox undelivered.** A delivery due in the Router's Inbox for
-   `INBOX_UNDELIVERED_MS` (15 minutes): due from the oldest wake item's queue
-   time, or once the oldest item is old enough for ride-along promotion (#83,
-   `PendingStats::oldest_wake_at`, `oldest_at`), and never counted from
-   before a check saw the Router running. The words name the hold.
+   `INBOX_UNDELIVERED_MS` (15 minutes): due from the oldest immediate item's
+   queue time, once the oldest wake item has waited the batch window (#94,
+   `supervisor_inbox_window_seconds`, read at each check), or once the oldest
+   item is old enough for ride-along promotion (#83,
+   `PendingStats::oldest_immediate_at`, `oldest_wake_at`, `oldest_at`), and
+   never counted from before a check saw the Router running. The words name
+   the hold.
 
 A new problem goes to the Router's Inbox as one Host `report` (status
 `blocked`, wake, `about` the task or Session, label the task's name,

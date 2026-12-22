@@ -102,6 +102,9 @@ pub struct NewItem {
     pub summary: String,
     pub body: String,
     pub dedupe_key: Option<String>,
+    /// The sender says someone is waiting on it (`deliver: "now"`, or a
+    /// report that asks questions): it goes out past the batch window (#94).
+    pub deliver_now: bool,
 }
 
 /// One stored item, as written to `pending/<id>.json`.
@@ -130,6 +133,34 @@ pub struct InboxItem {
     pub dedupe_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<u64>,
+    /// Absent from items stored before #94, which read as not marked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deliver_now: bool,
+}
+
+/// The status of a report that waits on someone else.
+pub const BLOCKED_STATUS: &str = "blocked";
+/// The status of the Host notice that a Worker waits for input.
+pub const NEEDS_INPUT_STATUS: &str = "needs_input";
+
+impl InboxItem {
+    /// Whether this wake item goes out at once, past the batch window
+    /// (#94): someone is waiting on it. Ride-along items keep their own
+    /// timing.
+    pub fn is_immediate(&self) -> bool {
+        let status = self.status.as_deref();
+        self.priority == Priority::Wake
+            && (self.deliver_now
+                || match self.kind {
+                    ItemKind::Message | ItemKind::Task | ItemKind::Handover => true,
+                    ItemKind::Watchdog => true,
+                    // A Host report is the health check's alert.
+                    ItemKind::Report => {
+                        self.sender == Sender::Host || status == Some(BLOCKED_STATUS)
+                    }
+                    ItemKind::Lifecycle => status == Some(NEEDS_INPUT_STATUS),
+                })
+    }
 }
 
 /// What an enqueue did, for the sender's result.
@@ -166,6 +197,8 @@ pub struct ItemHeader {
     pub truncated_at_enqueue: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<u64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deliver_now: bool,
 }
 
 /// `sessions inbox` with no parameters: pending headers (FIFO) and recent
@@ -187,6 +220,9 @@ pub struct PendingStats {
     /// When the oldest wake item was queued: with `oldest_at`, when a
     /// delivery became due, for the Host's health check (#84).
     pub oldest_wake_at: Option<u64>,
+    /// When the oldest immediate item was queued (#94): while one is
+    /// pending, nothing waits for the batch window.
+    pub oldest_immediate_at: Option<u64>,
     pub newest_at: Option<u64>,
 }
 

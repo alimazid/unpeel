@@ -362,6 +362,7 @@ fn instructions_item(router_id: &str, since: u64) -> NewItem {
         ),
         body: String::new(),
         dedupe_key: Some(format!("{INSTRUCTIONS_KEY_PREFIX}{router_id}:{since}")),
+        deliver_now: false,
     }
 }
 
@@ -412,6 +413,7 @@ fn take_over_item(ctx: &Ctx, router_id: &str, previous: &str, moved: usize) -> N
         ),
         body,
         dedupe_key: None,
+        deliver_now: false,
     }
 }
 
@@ -511,6 +513,7 @@ fn summary_request_item(router_id: &str) -> NewItem {
              questions. Then end your turn."
         ),
         dedupe_key: None,
+        deliver_now: false,
     }
 }
 

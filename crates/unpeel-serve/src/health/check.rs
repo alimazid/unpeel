@@ -55,6 +55,8 @@ pub struct RouterFacts {
     pub inbox: PendingStats,
     /// Why the Inbox drain holds its items, as `hold.json` says.
     pub hold: Option<String>,
+    /// `supervisor_inbox_window_seconds` in ms (#94).
+    pub inbox_window_ms: u64,
 }
 
 /// Which check found a problem.
@@ -446,9 +448,10 @@ fn router_down(router: &RouterFacts) -> Option<Finding<'_>> {
 }
 
 /// Check 5: the Router's Inbox has had a delivery due for too long.
-/// A delivery is due from a wake item's queue time, or once the oldest item
-/// is old enough for ride-along items to be promoted (#83); never before
-/// a check saw the Router running, so its being down is check 4's.
+/// A delivery is due from an immediate item's queue time, once the oldest
+/// wake item has waited the batch window (#94), or once the oldest item is
+/// old enough for ride-along items to be promoted (#83); never before a
+/// check saw the Router running, so its being down is check 4's.
 fn inbox_undelivered<'a>(
     router: &'a RouterFacts,
     running: Option<&RunningSince>,
@@ -460,11 +463,19 @@ fn inbox_undelivered<'a>(
         .inbox
         .oldest_at
         .map(|at| at.saturating_add(limits.ride_along_promote_ms));
-    let due = [router.inbox.oldest_wake_at, promoted_at]
-        .into_iter()
-        .flatten()
-        .min()
-        .filter(|due| *due <= now)?;
+    let window_ends_at = router
+        .inbox
+        .oldest_wake_at
+        .map(|at| at.saturating_add(router.inbox_window_ms));
+    let due = [
+        router.inbox.oldest_immediate_at,
+        window_ends_at,
+        promoted_at,
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+    .filter(|due| *due <= now)?;
     Some(Finding {
         began_at: Some(due.max(running_since)),
         limit_ms: limits.inbox_undelivered_ms,
