@@ -969,11 +969,45 @@ fn a_prompt_back_with_no_input_in_between_is_the_same_wait() {
     let diverted = prompt_back(&mut fx, |_| {}, T0 + 14_000);
     assert!(diverted, "the user is not notified either");
     assert_eq!(fx.statuses(), ["needs_input"]);
-    // Still waiting, as far as the escalation goes: the user hears once.
-    let at = T0 + 14_000 + 5 * MIN;
+    // One wait, as far as the escalation goes: the user hears once, timed
+    // from the first prompt.
+    let at = T0 + 10_000 + 5 * MIN;
     assert_eq!(fx.step(&[worker(Status::Attention)], at).len(), 1);
     assert!(fx.step(&[worker(Status::Attention)], at + MIN).is_empty());
     assert_eq!(fx.statuses(), ["needs_input"]);
+}
+
+#[test]
+fn a_wait_already_escalated_is_not_escalated_again_after_the_prompt_comes_back() {
+    let mut fx = fixture();
+    waiting_from(&mut fx, T0 + 10_000);
+    let escalated = T0 + 10_000 + 5 * MIN;
+    assert_eq!(fx.step(&[worker(Status::Attention)], escalated).len(), 1);
+    fx.step(&[worker(Status::Idle)], escalated + 1_000);
+    fx.divert(
+        &worker(Status::Attention),
+        ActivityLogKind::NeedsInput,
+        None,
+        escalated + 2_000,
+    );
+    assert!(fx
+        .step(&[worker(Status::Attention)], escalated + 2_000)
+        .is_empty());
+    assert!(fx
+        .step(&[worker(Status::Attention)], escalated + 8 * MIN)
+        .is_empty());
+}
+
+#[test]
+fn a_wait_whose_prompt_came_back_is_reported_blocked_once_from_its_start() {
+    let mut fx = fixture();
+    prompt_back(&mut fx, |_| {}, T0 + 14_000);
+    fx.step(&[worker(Status::Attention)], T0 + 10_000 + 10 * MIN - 1);
+    assert_eq!(fx.statuses(), ["needs_input"]);
+    fx.step(&[worker(Status::Attention)], T0 + 10_000 + 10 * MIN);
+    assert_eq!(fx.statuses(), ["needs_input", "blocked"]);
+    fx.step(&[worker(Status::Attention)], T0 + 30 * MIN);
+    assert_eq!(fx.statuses(), ["needs_input", "blocked"]);
 }
 
 /// After `between`, a prompt back at `at` is a new wait: a second wake

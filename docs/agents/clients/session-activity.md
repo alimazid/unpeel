@@ -323,8 +323,9 @@ its turn is sent as a screen-detected finished notice instead. The user is
 notified when the Super Agent itself finishes a turn or needs input — its
 Finished edge is delivered as always eligible (`requiresNotifyWhenDone:
 false`, `supervisor::route_edge`), so it notifies even with "notify when
-done" off for that Session — and once per wait when a Worker's prompt has
-gone unanswered for
+done" off for that Session — and once per wait (a prompt that comes back
+with no input in between is the same wait, ADR 0018) when a Worker's prompt
+has gone unanswered for
 `supervisor_escalate_minutes` (default 5): the Host then delivers that
 Worker's "needs input" with "Waiting for your input for 5 min; the Super
 Agent has not answered." Once the Super Agent is stopped, or cleared, its

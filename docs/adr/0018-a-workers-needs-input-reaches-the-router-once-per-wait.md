@@ -19,15 +19,20 @@ turn, and its screen read shows nothing new.
   prompt submit or Busy edge, a finish, or an exit. The next prompt after
   any of them is a new wait and raises a notice as before. A prompt the
   Router caused itself still raises nothing and does not count as told.
+- **The wait's clocks span it.** A prompt back in the same wait keeps the
+  wait's start, so the escalation to the user after
+  `supervisor_escalate_minutes` and the watchdog's `blocked` alarm are timed
+  from its first prompt and fire once for the whole wait. Without this, a
+  prompt that comes and goes faster than the escalation time would reach
+  the Router once and the user never.
 - **A wait the user is handling rides along.** The user typed into the
   Worker within 10 s before the prompt (the window that marks a turn as
   the user's), and the Router has not touched the Worker since that
   keystroke: the notice keeps its text and waits for the Router's next
   wake batch.
 - The Worker's own status is untouched: `sessions list` and the Worker
-  cards show it waiting the whole time, the user still hears nothing of a
-  wait that went to the Router, and the escalation after
-  `supervisor_escalate_minutes` still runs.
+  cards show it waiting the whole time, and the user still hears nothing of
+  a wait that went to the Router until it is escalated.
 
 ## Considered Options
 
