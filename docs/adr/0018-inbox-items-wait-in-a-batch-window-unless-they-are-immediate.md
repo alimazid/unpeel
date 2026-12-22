@@ -44,7 +44,7 @@ window never holds back what the user types, because that never passes
 through the Inbox. The health check counts a windowed delivery as due only
 once the window ends.
 
-## Considered options
+## Considered Options
 
 - **Infer urgency from status:** rejected. Answers relayed for the user
   arrive as `done`.

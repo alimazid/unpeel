@@ -42,7 +42,7 @@ It deliberately exposes an allowlist, not arbitrary JSON paths:
 | `browser_default_access` | string | `on`, `ask`, `off` | absent `on`; malformed `off` |
 | `mcp_nonchild_write_access` | string | `ask`, `allow`, `deny` | `ask` |
 | `theme` | string | `system`, `light`, `dark` | `system` |
-| `supervisor_*` (fork-only, nine Super Agent keys) | number or boolean | each key's menu, range or flag (`unpeel settings --help`) | the key's default |
+| `supervisor_*` (fork-only, eleven Super Agent keys) | number or boolean | each key's menu, range or flag (`unpeel settings --help`) | the key's default |
 
 Fork-only: the `supervisor_*` keys' value sets and defaults live in
 `unpeel_core::supervision::SupervisorSetting`, which the supervisor reads
@@ -291,7 +291,7 @@ unpeel browser open <url> | snapshot | click <target> | fill <target> <text>
               | screenshot [--full] [--annotate] | scroll <dir> | wait [ms=…|selector=…]
 unpeel artifacts publish <image>             # artifacts add_to_gallery
 unpeel current                               # sessions current: you + pane neighbors
-unpeel report <summary> --to <id|super_agent> [--status update|progress|done|blocked] [--details TEXT]
+unpeel report <summary> --to <id|super_agent> [--status update|progress|done|blocked] [--details TEXT] [--now]
 unpeel worktree create <name> [--branch B] [--base REF] [--project ID]
 unpeel agents <action> [key=value ...]       # occupants, transcripts, wait
 unpeel skills <action> [key=value ...]

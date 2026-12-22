@@ -107,6 +107,32 @@ pub(super) fn report_item(args: &Value, caller: &Caller<'_>) -> Result<NewItem, 
             status
         }
     };
+    let (body, asks_questions) = report_body(args, caller)?;
+    // Someone waits on a report that asks questions too; the mark is stored
+    // because the questions are not (#94).
+    let deliver_now = marked_now(args) || asks_questions;
+    let wakes = WAKE_STATUSES.contains(&status) || deliver_now;
+    Ok(NewItem {
+        sender: Sender::Session(caller.id.to_owned()),
+        kind: ItemKind::Report,
+        priority: if wakes {
+            Priority::Wake
+        } else {
+            Priority::RideAlong
+        },
+        about: None,
+        status: Some(status.to_owned()),
+        label: Some(caller.label.to_owned()),
+        summary: summary.to_owned(),
+        body,
+        dedupe_key: None,
+        deliver_now,
+    })
+}
+
+/// The report's body in upstream's section order, and whether it asks
+/// questions.
+fn report_body(args: &Value, caller: &Caller<'_>) -> Result<(String, bool), String> {
     let mut sections: Vec<String> = caller
         .task
         .map(|task| format!("Task: {task}"))
@@ -129,32 +155,13 @@ pub(super) fn report_item(args: &Value, caller: &Caller<'_>) -> Result<NewItem, 
             sections.push(format!("{title}:\n{}", lines.join("\n")));
         }
     }
-    // Someone waits on a report that asks questions too; the mark is stored
-    // because the questions are not (#94).
-    let deliver_now = deliver_now(args) || asks_questions;
-    let wakes = WAKE_STATUSES.contains(&status) || deliver_now;
-    Ok(NewItem {
-        sender: Sender::Session(caller.id.to_owned()),
-        kind: ItemKind::Report,
-        priority: if wakes {
-            Priority::Wake
-        } else {
-            Priority::RideAlong
-        },
-        about: None,
-        status: Some(status.to_owned()),
-        label: Some(caller.label.to_owned()),
-        summary: summary.to_owned(),
-        body: sections.join("\n\n"),
-        dedupe_key: None,
-        deliver_now,
-    })
+    Ok((sections.join("\n\n"), asks_questions))
 }
 
 /// `deliver: "now"`: the recipient (or the user) is waiting on this. Any
 /// other value is ignored, never an error, so later values stay safe to
 /// send to this Host (#94).
-fn deliver_now(args: &Value) -> bool {
+fn marked_now(args: &Value) -> bool {
     args.get("deliver")
         .and_then(Value::as_str)
         .is_some_and(|deliver| deliver.trim().eq_ignore_ascii_case("now"))

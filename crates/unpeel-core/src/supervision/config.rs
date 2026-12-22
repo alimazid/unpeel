@@ -300,11 +300,14 @@ mod tests {
         );
         assert_eq!(config.compact_percent, 60);
         assert_eq!(config.inbox_window_ms, 600_000);
-        let today = config_from_state(
+        let no_window = config_from_state(
             &serde_json::json!({ "supervisor_inbox_window_seconds": 0 }),
             false,
         );
-        assert_eq!(today.inbox_window_ms, 0, "0 keeps the 2 s / 30 s debounce");
+        assert_eq!(
+            no_window.inbox_window_ms, 0,
+            "0 keeps the 2 s / 30 s debounce"
+        );
         let off = config_from_state(
             &serde_json::json!({ "supervisor_compact_percent": 0 }),
             false,
