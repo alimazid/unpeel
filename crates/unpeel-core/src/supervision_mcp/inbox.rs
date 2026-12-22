@@ -74,6 +74,8 @@ const PROMOTION_NOT_SHOWN: &[&str] = &[
     "unconfirmed",
 ];
 
+/// The one `deliver` value this Host knows (#94).
+const DELIVER_NOW: &str = "now";
 /// The hold word of the batch window (#94, `unpeel-serve`
 /// `inbox_rules::HoldReason::Window`): it clears by itself, but a report
 /// result says it, since it can last minutes.
@@ -164,7 +166,7 @@ fn report_body(args: &Value, caller: &Caller<'_>) -> Result<(String, bool), Stri
 fn marked_now(args: &Value) -> bool {
     args.get("deliver")
         .and_then(Value::as_str)
-        .is_some_and(|deliver| deliver.trim().eq_ignore_ascii_case("now"))
+        .is_some_and(|deliver| deliver == DELIVER_NOW)
 }
 
 /// An optional array of strings, blanks dropped (as upstream's report).
@@ -573,7 +575,7 @@ mod tests {
         );
         // Someone is waiting on it: even an update wakes the target.
         assert_eq!(
-            marked(json!({ "summary": "s", "status": "update", "deliver": " now " })),
+            marked(json!({ "summary": "s", "status": "update", "deliver": "now" })),
             (true, Priority::Wake)
         );
         // A report that asks questions is marked too, so the mark outlives
@@ -585,7 +587,8 @@ mod tests {
         // Unknown values are ignored, never an error: queued as if absent.
         for deliver in [
             json!("later"),
-            json!("NOW!"),
+            json!("NOW"),
+            json!(" now "),
             json!(""),
             json!(42),
             json!(null),

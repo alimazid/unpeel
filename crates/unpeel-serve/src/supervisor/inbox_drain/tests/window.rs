@@ -111,7 +111,8 @@ fn every_immediate_kind_goes_out_without_waiting_for_the_window() {
             "an unexpected exit",
             host(ItemKind::Watchdog, "exited_unexpectedly"),
         ),
-        ("a Host report", host(ItemKind::Report, "blocked")),
+        // The Host as sender is enough, whatever the status.
+        ("a Host report", host(ItemKind::Report, "done")),
         (
             "a needs-input notice",
             host(ItemKind::Lifecycle, "needs_input"),
