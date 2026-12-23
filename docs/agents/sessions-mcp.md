@@ -180,11 +180,16 @@ Advertised ownership (old mixed `sessions` spellings remain decode-only):
     (`schedules::run_report`, #81): the Run shows it as `report`, and a
     `blocked` one as `needsAttention: true` unless the Run failed. A Retry
     (#90) shows `retryOf` and `attempt`; a failed attempt awaiting one,
-    `retryPending: true` and a snippet that says so (`serve.md`).
+    `retryPending: true` and a snippet that says so (`serve.md`). A task
+    with a check command (#96) lists `checkCommand`; a Run whose check
+    exited shows `checkExitCode`, and one that found nothing new the status
+    `no_work`.
   - `create_schedule {name, project_id, preset, trigger, instructions?,
-    enabled?, notify_when_done?}`, `edit_schedule {schedule_id, …any of
-    those}` (pause and resume are `enabled`; `instructions=""` removes
-    them), `delete_schedule {schedule_id}` and `run_schedule {schedule_id}`
+    check_command?, enabled?, notify_when_done?}`, `edit_schedule
+    {schedule_id, …any of those}` (pause and resume are `enabled`;
+    `instructions=""` removes them, `check_command` empty or null removes
+    it; the Host refuses a check on a task without instructions with
+    `check_needs_instructions`), `delete_schedule {schedule_id}` and `run_schedule {schedule_id}`
     are the Super Agent's alone (`schedules_mcp/write.rs`): any other caller
     is refused before anything is sent, as are `unpeel schedules`' mutating
     verbs inside any other Session. Each is one request to the workspace

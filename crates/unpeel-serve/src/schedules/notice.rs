@@ -18,7 +18,8 @@
 //!   sends a Finished edge): no Finished edge reports it. It follows the
 //!   task's "Notify when done".
 //!
-//! `skipped` only shows in the history.
+//! `skipped` and `no_work` (#96: the task's check found nothing new) only
+//! show in the history.
 
 use unpeel_core::schedules::{RunStatus, Schedule, ScheduleRun};
 
@@ -161,6 +162,7 @@ mod tests {
             notify_when_done,
             created_at_ms: 0,
             clock_reset_at_ms: None,
+            check_command: None,
         }
     }
 
@@ -183,6 +185,7 @@ mod tests {
             retry_of: None,
             attempt: None,
             retry_pending: false,
+            check_exit_code: None,
         }
     }
 
@@ -305,6 +308,22 @@ mod tests {
                 for_recorded(&task(true), &run, None, quiet()),
                 None,
                 "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_no_work_line_never_notifies_even_with_notify_when_done() {
+        let run = ScheduleRun {
+            phase: Some(RunPhase::Checking),
+            check_exit_code: Some(1),
+            ..line(RunStatus::NoWork, Some("the check found nothing new"))
+        };
+        for previous in [None, Some(RunStatus::Running)] {
+            assert_eq!(
+                for_recorded(&task(true), &run, previous, quiet()),
+                None,
+                "{previous:?}"
             );
         }
     }

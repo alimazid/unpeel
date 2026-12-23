@@ -41,6 +41,10 @@ public struct RemoteScheduledTask: Decodable, Equatable, Sendable, Identifiable 
     /// What each Run types into the agent; only an Agent Preset task has
     /// them.
     public let instructions: String?
+    /// The shell command each scheduled Run runs before its agent (#96);
+    /// only a task with instructions has one. The app keeps it, never edits
+    /// it.
+    public let checkCommand: String?
     /// When the Host fires it next; nil while disabled, before the Host has
     /// stepped a new task, or for a Trigger it cannot fire.
     public let nextRun: NextRun?
@@ -68,10 +72,12 @@ public struct RemoteScheduledTask: Decodable, Equatable, Sendable, Identifiable 
         notifyWhenDone: Bool = true,
         createdAtMs: Int64 = 0,
         instructions: String? = nil,
+        checkCommand: String? = nil,
         nextRun: NextRun? = nil,
         lastRun: RemoteScheduleRun? = nil
     ) {
         self.instructions = instructions
+        self.checkCommand = checkCommand
         self.id = id
         self.name = name
         self.projectID = projectID
@@ -86,7 +92,7 @@ public struct RemoteScheduledTask: Decodable, Equatable, Sendable, Identifiable 
 
     private enum CodingKeys: String, CodingKey {
         case id, name, projectID, presetID, trigger, enabled, notifyWhenDone, createdAtMs, instructions
-        case nextRun, lastRun
+        case checkCommand, nextRun, lastRun
     }
 
     /// Only the id is required; the rest falls back the way the Host's own
@@ -103,6 +109,7 @@ public struct RemoteScheduledTask: Decodable, Equatable, Sendable, Identifiable 
         notifyWhenDone = try container.decodeIfPresent(Bool.self, forKey: .notifyWhenDone) ?? true
         createdAtMs = try container.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? 0
         instructions = try? container.decodeIfPresent(String.self, forKey: .instructions)
+        checkCommand = try? container.decodeIfPresent(String.self, forKey: .checkCommand)
         nextRun = try? container.decodeIfPresent(NextRun.self, forKey: .nextRun)
         lastRun = try? container.decodeIfPresent(RemoteScheduleRun.self, forKey: .lastRun)
     }
@@ -241,6 +248,8 @@ public enum RemoteScheduleRunStatus: Equatable, Hashable, Sendable, Decodable {
     case failedToStart
     case failed
     case skipped
+    /// The task's check found nothing new (#96): no Session started.
+    case noWork
     case other(String)
 
     public init(rawValue: String) {
@@ -251,6 +260,7 @@ public enum RemoteScheduleRunStatus: Equatable, Hashable, Sendable, Decodable {
         case "failed_to_start": self = .failedToStart
         case "failed": self = .failed
         case "skipped": self = .skipped
+        case "no_work": self = .noWork
         default: self = .other(rawValue)
         }
     }
@@ -263,6 +273,7 @@ public enum RemoteScheduleRunStatus: Equatable, Hashable, Sendable, Decodable {
         case .failedToStart: return "failed_to_start"
         case .failed: return "failed"
         case .skipped: return "skipped"
+        case .noWork: return "no_work"
         case .other(let word): return word
         }
     }

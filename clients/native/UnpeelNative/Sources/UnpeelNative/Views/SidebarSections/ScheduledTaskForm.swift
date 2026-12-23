@@ -278,6 +278,7 @@ enum ScheduledTaskForm {
             presetID: task.presetID,
             trigger: task.trigger,
             instructions: task.instructions,
+            checkCommand: task.checkCommand,
             enabled: task.enabled,
             notifyWhenDone: task.notifyWhenDone
         )
@@ -315,6 +316,9 @@ enum ScheduledTaskErrorText {
         "not_agent_preset": "This preset doesn't start an agent Unpeel can tell is ready, so it can't take "
             + "instructions. Clear them or pick an agent preset.",
         "instructions_too_large": "The instructions are too long for one Run. Shorten them.",
+        "check_needs_instructions": "This task has a check command, which needs instructions. Keep them, "
+            + "or remove the check with unpeel schedules edit --check ''.",
+        "invalid_check_command": "That check command is too long or holds a character a shell can't take.",
         "project_missing": "That Project isn't on the Host, or has no folder for a Run to start in. "
             + "Pick another Project.",
         "preset_missing": "That preset isn't available in this Project, or it's turned off. Pick another preset.",

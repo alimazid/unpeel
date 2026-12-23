@@ -137,16 +137,16 @@ pub fn action_docs() -> Vec<Value> {
         json!({
             "name": "list_schedules",
             "description": "List the workspace's Scheduled Tasks, read-only: each task's id, \
-        name, projectID, presetID, trigger, enabled, nextRun (null when paused or nothing is \
-        due) and lastRun (the Run in progress, else the latest: its status, times, late marker, \
+        name, projectID, presetID, trigger, enabled, checkCommand (when it has one), nextRun \
+        (null when paused or nothing is due) and lastRun (the Run in progress, else the latest: its status, times, late marker, \
         snippet, report and needsAttention). Only the user and the Super Agent change tasks.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
         }),
         json!({
             "name": "list_schedule_runs",
             "description": format!("Read one Scheduled Task's Run history, newest first: each \
-        Run's status (running, needs_you, done, failed, failed_to_start, skipped; others may \
-        appear), scheduledFor (null for Run now), startedAtMs and endedAtMs, late (started over \
+        Run's status (running, needs_you, done, failed, failed_to_start, skipped, no_work; \
+        others may appear), scheduledFor (null for Run now), startedAtMs and endedAtMs, late (started over \
         2 minutes after its time), sessionID, exitCode, reason, snippet, and report once the Run's \
         own Session sent one ({{status, summary, atMs}}, the last one), and needsAttention: true \
         while that report is blocked and the Run has not failed. A done agent Run keeps following \
@@ -156,7 +156,11 @@ pub fn action_docs() -> Vec<Value> {
         attempts. retryPending: true marks a failed attempt the Host will retry unless a newer \
         Run comes first (its snippet says \"Retry pending (attempt n of 3 failed)\", the last \
         one's \"No retry left\"); a Retry is a new Run of the same scheduledFor with retryOf \
-        (the Run it retries) and attempt. Returns {RUNS_DEFAULT_LIMIT} Runs unless limit says \
+        (the Run it retries) and attempt. A task with a check command runs it before each \
+        scheduled Run's agent: a no_work Run is one whose check exited 1 (nothing new, no \
+        Session, never notified), a check that exits otherwise fails its Run (reason \
+        \"the check failed …\") with the usual Retry, and checkExitCode says how it exited. \
+        Returns {RUNS_DEFAULT_LIMIT} Runs unless limit says \
         otherwise."),
             "inputSchema": {
                 "type": "object",
@@ -188,6 +192,10 @@ pub(crate) fn schema_properties() -> Vec<(&'static str, Value)> {
         (
             "instructions",
             json!({ "type": "string", "description": "*_schedule: typed into the agent" }),
+        ),
+        (
+            "check_command",
+            json!({ "type": "string", "description": "*_schedule: shell check before the agent" }),
         ),
         (
             "enabled",
@@ -222,6 +230,7 @@ fn write_docs() -> Vec<Value> {
         time:\"HH:MM\"}, {kind:\"once\",at:\"YYYY-MM-DDTHH:MM\"}, {kind:\"cron\",expr:\"<min> <hour> \
         <day> <month> <weekday>\"}, on the Host's local wall clock" });
     let limit = schedules::save::instructions_limit();
+    let check_limit = schedules::save::MAX_CHECK_COMMAND_BYTES;
     vec![
         doc(
             "create_schedule",
@@ -229,9 +238,14 @@ fn write_docs() -> Vec<Value> {
                 "Super Agent only. Add a Scheduled Task for the user: each time its trigger \
         comes due the Host starts a new Session from preset in project_id and, for an Agent Preset \
         (list_presets agent_preset: true), types instructions once the agent is ready (up to \
-        {limit}). Returns {{schedule}}, the list_schedules row. Needs the Host service running. A \
+        {limit}). check_command (tasks with instructions only, up to {check_limit} bytes) runs in \
+        the user's login shell in the Project folder before each scheduled Run's agent (not Run \
+        now): exit 0 starts the agent with the check's stdout appended under \"Check output\", \
+        exit 1 records the Run no_work with no Session, anything else (or 5 minutes) fails the \
+        Run. Returns {{schedule}}, the list_schedules row. Needs the Host service running. A \
         refusal ends with its code: project_missing, preset_missing, not_agent_preset, \
-        instructions_too_large, invalid_trigger, trigger_in_past, host_unavailable."
+        instructions_too_large, check_needs_instructions, invalid_check_command, \
+        invalid_trigger, trigger_in_past, host_unavailable."
             ),
             json!({
                 "name": text("Task name"),
@@ -239,6 +253,8 @@ fn write_docs() -> Vec<Value> {
                 "preset": text("Preset id or label (workspace list_presets), as sessions create"),
                 "trigger": trigger.clone(),
                 "instructions": text("Agent Presets only: what each Run types"),
+                "check_command": text("Shell command run before each scheduled Run's agent; \
+                    exit 0 starts it, exit 1 records no_work"),
                 "enabled": flag("Default true; false saves it paused"),
                 "notify_when_done": flag("Notify the user when a Run is done (default true)"),
             }),
@@ -248,7 +264,9 @@ fn write_docs() -> Vec<Value> {
             "edit_schedule",
             "Super Agent only. Change only the fields given. enabled=false pauses the task; \
         enabled=true resumes it counting from now, so times missed while paused never run (a new \
-        trigger restarts its clock too). instructions=\"\" removes them. Returns {schedule}."
+        trigger restarts its clock too). instructions=\"\" removes them; check_command=\"\" or \
+        null removes the check (a task keeps a check only beside instructions). Returns \
+        {schedule}."
                 .into(),
             json!({
                 "schedule_id": task(),
@@ -257,6 +275,7 @@ fn write_docs() -> Vec<Value> {
                 "preset": text("New preset id or label, in the task's Project"),
                 "trigger": trigger,
                 "instructions": text("New instructions; empty removes them"),
+                "check_command": text("New check command; empty or null removes it"),
                 "enabled": flag("false pauses, true resumes"),
                 "notify_when_done": flag("Notify the user when a Run is done"),
             }),

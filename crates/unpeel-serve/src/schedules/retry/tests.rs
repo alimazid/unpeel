@@ -38,6 +38,7 @@ fn task(trigger: ScheduleTrigger, fired: &str) -> TaskState {
             notify_when_done: true,
             created_at_ms: ms(1, 8, 0, 0),
             clock_reset_at_ms: None,
+            check_command: None,
         },
         clock: ScheduleClock {
             last_occurrence: Some(fired.into()),
@@ -54,6 +55,7 @@ fn task(trigger: ScheduleTrigger, fired: &str) -> TaskState {
             cwd: "/tmp".into(),
             worktree_path: None,
             worktree_branch: None,
+            check_command: None,
             kind: RunKind::Agent {
                 instructions: Some("run the briefing".into()),
             },
@@ -85,6 +87,7 @@ fn working(occurrence: &str, started: u64, attempt: Option<u32>) -> ScheduleRun 
         retry_of: None,
         attempt,
         retry_pending: false,
+        check_exit_code: None,
     }
 }
 

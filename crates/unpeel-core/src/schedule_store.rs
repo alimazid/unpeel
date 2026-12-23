@@ -385,6 +385,7 @@ mod tests {
             retry_of: None,
             attempt: None,
             retry_pending: false,
+            check_exit_code: None,
         }
     }
 

@@ -182,7 +182,9 @@ termination output is drained first. Never signal an unverified process group.
 - A Scheduled Task with instructions runs its Agent Preset as typed and
   types them through the same `agentReady` wait
   (`unpeel_serve::schedules::agent_run`). Its Run line records the phase —
-  `launching`, `waiting_ready`, `prompted` (with `prompted_at_ms`),
+  `checking` (its task's check command running before any Session, #96;
+  kept on a `no_work` or check-failed line), `launching`, `waiting_ready`,
+  `prompted` (with `prompted_at_ms`),
   `working` — and the worker follows it on its own activity rows, rebuilt
   every rescan in both notification-ownership modes, never on rescan's
   "finished" rule (which skips screen-tier edges). `working` is the first

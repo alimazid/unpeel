@@ -1522,6 +1522,16 @@
         "meaning": "instructions longer than one create may type"
       },
       {
+        "code": "check_needs_instructions",
+        "status": 400,
+        "meaning": "a check command on a task without instructions (#96)"
+      },
+      {
+        "code": "invalid_check_command",
+        "status": 400,
+        "meaning": "a check command over 4,096 bytes or with a NUL byte (#96)"
+      },
+      {
         "code": "run_in_progress",
         "status": 409,
         "meaning": "Run now while a Run of the task is in progress"
@@ -1622,6 +1632,39 @@
         },
         "status": 400,
         "code": "not_agent_preset"
+      },
+      {
+        "id": "create.check-without-instructions",
+        "path": "/mobile/schedules",
+        "body": {
+          "name": "Conformance",
+          "projectID": "p",
+          "presetID": "claude",
+          "trigger": {
+            "kind": "daily",
+            "time": "09:00"
+          },
+          "checkCommand": "./anything-new.sh"
+        },
+        "status": 400,
+        "code": "check_needs_instructions"
+      },
+      {
+        "id": "create.check-with-a-nul",
+        "path": "/mobile/schedules",
+        "body": {
+          "name": "Conformance",
+          "projectID": "p",
+          "presetID": "claude",
+          "trigger": {
+            "kind": "daily",
+            "time": "09:00"
+          },
+          "instructions": "brief me",
+          "checkCommand": "./anything\u0000new.sh"
+        },
+        "status": 400,
+        "code": "invalid_check_command"
       },
       {
         "id": "create.bad-name",

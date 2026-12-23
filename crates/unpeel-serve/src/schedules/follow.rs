@@ -75,7 +75,9 @@ pub fn advance(
         RunObservation::Idle
         | RunObservation::Launching
         | RunObservation::Live
-        | RunObservation::SpawnFailed(_) => return None,
+        | RunObservation::SpawnFailed(_)
+        | RunObservation::Checking
+        | RunObservation::Checked(_) => return None,
     };
     let line_at = run.ended_at_ms.unwrap_or(0);
     let turn_ended =

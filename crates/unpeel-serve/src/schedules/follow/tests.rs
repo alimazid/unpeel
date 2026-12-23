@@ -38,6 +38,7 @@ fn task(trigger: ScheduleTrigger) -> TaskState {
             notify_when_done: true,
             created_at_ms: ms(0, 0),
             clock_reset_at_ms: None,
+            check_command: None,
         },
         clock: ScheduleClock::default(),
         latest_run: None,
@@ -51,6 +52,7 @@ fn task(trigger: ScheduleTrigger) -> TaskState {
             cwd: "/tmp".into(),
             worktree_path: None,
             worktree_branch: None,
+            check_command: None,
             kind: RunKind::Agent {
                 instructions: Some("build and install".into()),
             },
@@ -79,6 +81,7 @@ fn done_run() -> ScheduleRun {
         retry_of: None,
         attempt: None,
         retry_pending: false,
+        check_exit_code: None,
     }
 }
 

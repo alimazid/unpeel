@@ -98,9 +98,10 @@ delete. Native convergence, if chosen, is a separate product change.
 ```text
 unpeel schedules [list] [--json]
 unpeel schedules add <name> --project <id|name> --preset <id|label> <trigger>
-                     [--instructions <text>] [--no-notify]
+                     [--instructions <text>] [--check <command>] [--no-notify]
 unpeel schedules edit <id|name> [--name …] [--project …] [--preset …] [<trigger>]
-                      [--instructions <text>] [--notify|--no-notify]
+                      [--instructions <text>] [--check <command>]
+                      [--notify|--no-notify]
 unpeel schedules pause|resume|run|history|rm <id|name>
 
 <trigger>: --hourly <minute> | --daily <HH:MM[:SS]> | --weekdays <HH:MM[:SS]>
@@ -117,6 +118,14 @@ at 256 KiB; any other preset is refused with the reason. `edit` checks new
 instructions against the preset the task will have, removes them with
 `--instructions ''`, and refuses a new preset that cannot take the
 instructions the task keeps.
+
+`--check` names the task's check command (#96, ADR 0021; `serve.md` has
+how the Host runs it): only beside instructions, trimmed, at most 4,096
+bytes. `add --check ''` is refused, `edit --check ''` removes it, and `edit
+--instructions ''` is refused while a check is kept. `list --json` shows
+`check_command`; `history` shows a Run's `(checking)` phase while its check
+runs and `check exit <n>` once it exited, and a Run whose check found
+nothing new as `no_work`.
 
 `add`, `edit`, `pause`, `resume` and `rm` edit the raw `schedules` array
 through `app_state::edit` (unknown entries and fields pass through; an edit

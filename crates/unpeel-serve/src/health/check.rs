@@ -212,7 +212,9 @@ fn findings<'a>(
 }
 
 /// Check 1: the task's newest finished Run failed (or failed to start). A
-/// task's failures alert once, and again only after a Run of it is done.
+/// task's failures alert once, and again only after a Run of it is done,
+/// or whose check found nothing new (`no_work`, #96: the task is healthy;
+/// never a finding itself).
 /// Newest in log order, not by end: a done agent Run's end moves on with
 /// each later turn of its Session (#81). A failed attempt with a Retry
 /// pending is not an outcome yet (ADR 0017): its last attempt, or the
@@ -225,10 +227,10 @@ fn failed<'a>(task: &'a TaskFacts, runs: &'a [ScheduleRun]) -> Option<Finding<'a
         .find(|run| {
             matches!(
                 run.status,
-                RunStatus::Done | RunStatus::Failed | RunStatus::FailedToStart
+                RunStatus::Done | RunStatus::NoWork | RunStatus::Failed | RunStatus::FailedToStart
             )
         })?;
-    if run.status == RunStatus::Done {
+    if matches!(run.status, RunStatus::Done | RunStatus::NoWork) {
         return None;
     }
     let at = run.ended_at_ms.unwrap_or(0);

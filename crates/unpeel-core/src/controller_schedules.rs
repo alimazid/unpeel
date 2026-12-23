@@ -326,6 +326,11 @@ impl TaskOnDisk {
         if let Some(instructions) = &schedule.instructions {
             row["instructions"] = Value::String(instructions.clone());
         }
+        // The command a Run checks before its agent starts (#96); absent
+        // for a task without one.
+        if let Some(command) = &schedule.check_command {
+            row["checkCommand"] = Value::String(command.clone());
+        }
         row
     }
 
@@ -379,6 +384,10 @@ fn run_wire(run: &ScheduleRun) -> Value {
     }
     if run.retry_pending {
         wire["retryPending"] = json!(true);
+    }
+    // How the task's check exited (#96); absent on a Run without one.
+    if let Some(code) = run.check_exit_code {
+        wire["checkExitCode"] = json!(code);
     }
     wire
 }

@@ -213,6 +213,8 @@ struct ScheduledRunDot: View {
                 dot(Theme.danger)
             case .skipped:
                 dot(Theme.mutedForeground.opacity(0.55))
+            case .noWork:
+                dot(Theme.accent.opacity(0.35))
             case .unknown:
                 Circle()
                     .strokeBorder(Theme.mutedForeground.opacity(0.7), lineWidth: 1)

@@ -11,7 +11,7 @@
 //!   otherwise ([`RunNowRefusal`]).
 //!
 //! Bodies are camelCase (`scheduleID`, `projectID`, `presetID`,
-//! `notifyWhenDone`, `instructions`); `trigger` is the stored shape the
+//! `notifyWhenDone`, `instructions`, `checkCommand`); `trigger` is the stored shape the
 //! list route answers with. Definitions are edited raw under the
 //! `app-state.json` flock and announced, so fields this build does not
 //! model pass through, like `unpeel schedules`. What only the running Host
@@ -224,6 +224,7 @@ fn create(
     let project_id = optional_string(body, "projectID")?.unwrap_or_default();
     let preset_id = optional_string(body, "presetID")?.unwrap_or_default();
     let instructions = instructions_field(body)?.flatten();
+    let check_command = check_command_field(body)?.flatten();
     let host = require(host)?;
     let trigger = save::check_trigger(
         host,
@@ -231,8 +232,14 @@ fn create(
         enabled,
     )
     .map_err(refused)?;
-    save::check_task_runs(host, &project_id, &preset_id, instructions.as_deref())
-        .map_err(refused)?;
+    save::check_task_runs(
+        host,
+        &project_id,
+        &preset_id,
+        instructions.as_deref(),
+        check_command.as_deref(),
+    )
+    .map_err(refused)?;
 
     let entry = save::new_entry(
         &save::NewTask {
@@ -241,6 +248,7 @@ fn create(
             preset_id: &preset_id,
             trigger: &trigger,
             instructions: instructions.as_deref(),
+            check_command: check_command.as_deref(),
             enabled,
             notify_when_done: notify,
         },
@@ -257,9 +265,10 @@ fn create(
 
 /// Change the fields the body names. A new Trigger is checked (and must
 /// come due while the task is enabled), the stored one sent back is not;
-/// resuming checks the Trigger the task keeps; a new Project, preset or
-/// instructions must still make a task the Host would run. Resuming or a
-/// new Trigger restarts the clock (`schedules::apply_edit`).
+/// resuming checks the Trigger the task keeps; a new Project, preset,
+/// instructions or check command must still make a task the Host would
+/// run, and a task keeps its check command only beside instructions.
+/// Resuming or a new Trigger restarts the clock (`schedules::apply_edit`).
 fn edit(
     body: &Map<String, Value>,
     host: Option<&dyn ScheduleHost>,
@@ -279,19 +288,27 @@ fn edit(
         enabled: optional_bool(body, "enabled")?,
         notify_when_done: optional_bool(body, "notifyWhenDone")?,
         instructions: instructions_field(body)?,
+        check_command: check_command_field(body)?,
     };
     let host = require(host)?;
     change.trigger = edited_trigger(host, body, &stored, &current, change.enabled)?;
+    let edited = decode(&schedules::apply_edit(&stored, &change, now_ms))?;
+    save::check_has_instructions(
+        edited.instructions.as_deref(),
+        edited.check_command.as_deref(),
+    )
+    .map_err(refused)?;
     if change.project_id.is_some()
         || change.preset_id.is_some()
         || matches!(change.instructions, Some(Some(_)))
+        || matches!(change.check_command, Some(Some(_)))
     {
-        let edited = decode(&schedules::apply_edit(&stored, &change, now_ms))?;
         save::check_task_runs(
             host,
             &edited.project_id,
             &edited.preset_id,
             edited.instructions.as_deref(),
+            edited.check_command.as_deref(),
         )
         .map_err(refused)?;
     }
@@ -413,6 +430,17 @@ fn instructions_field(body: &Map<String, Value>) -> Result<Option<Option<String>
         Some(Value::String(text)) if text.trim().is_empty() => Ok(Some(None)),
         Some(Value::String(text)) => Ok(Some(Some(text.clone()))),
         Some(_) => Err(invalid("instructions must be text")),
+    }
+}
+
+/// `checkCommand`, like `instructions`: absent → `None`; `null` or blank →
+/// `Some(None)`; else the command as saved (`save::read_check_command`).
+fn check_command_field(body: &Map<String, Value>) -> Result<Option<Option<String>>, Failure> {
+    match body.get("checkCommand") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(text)) => save::read_check_command(text).map(Some).map_err(refused),
+        Some(_) => Err(invalid("checkCommand must be text")),
     }
 }
 

@@ -11,20 +11,22 @@
 use serde_json::{json, Value};
 use unpeel_core::schedule_store::TaskStore;
 use unpeel_core::schedules::save::{self, SaveRefusal};
-use unpeel_core::schedules::{self, Schedule, ScheduleEdit, ScheduleRun, ScheduleTrigger};
+use unpeel_core::schedules::{self, Schedule, ScheduleEdit, ScheduleTrigger};
 use unpeel_serve::schedules::clock;
-use unpeel_serve::schedules::trigger;
 
 mod save_host;
+mod view;
 use save_host::CliHost;
+use view::{list, run_line, schedule_json};
 
 pub const HELP: &str = "\
 usage: unpeel schedules [list] [--json]
        unpeel schedules add <name> --project <id|name> --preset <id|label>
-                            <trigger> [--instructions <text>] [--no-notify] [--json]
+                            <trigger> [--instructions <text>] [--check <command>]
+                            [--no-notify] [--json]
        unpeel schedules edit <id|name> [--name <name>] [--project <id|name>]
                              [--preset <id|label>] [<trigger>] [--instructions <text>]
-                             [--notify | --no-notify] [--json]
+                             [--check <command>] [--notify | --no-notify] [--json]
        unpeel schedules pause|resume <id|name>
        unpeel schedules run <id|name> [--json]
        unpeel schedules history <id|name> [--json]
@@ -59,7 +61,15 @@ A past Once time saves only on a paused task; resuming it needs a new time.
 tell is ready): each Run launches it as typed, types the instructions once
 the agent is ready, and follows it to done or needs you. Up to 256 KiB.
 `edit --instructions ''` removes them. An Agent Preset task without
-instructions is done once its agent is ready.";
+instructions is done once its agent is ready.
+
+--check names a command for a task with instructions. Before each scheduled
+Run's agent starts (never on `run`), the Host runs it in your login shell in
+the Project folder, with no Session, for at most 5 minutes: exit 0 starts the
+agent with the check's output appended to the instructions, exit 1 records
+the Run as no_work (nothing new: no Session, no notice), and anything else
+fails the Run, which is retried like any failed Run. Up to 4096 bytes.
+`edit --check ''` removes it.";
 
 struct Args {
     positional: Vec<String>,
@@ -77,6 +87,7 @@ const VALUE_FLAGS: &[&str] = &[
     "once",
     "cron",
     "instructions",
+    "check",
 ];
 /// `--weekly <day> <time>`, kept as one `"<day> <time>"` value.
 const WEEKLY: &str = "weekly";
@@ -161,69 +172,6 @@ fn refuse_inside_session(verb: &str) -> Result<(), String> {
 
 // ── list / history ──
 
-fn list(json: bool) -> Result<(), String> {
-    let schedules = unpeel_core::schedule_store::load_schedules()?;
-    let rows: Vec<Value> = schedules.iter().map(schedule_json).collect();
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&rows).unwrap_or_default()
-        );
-        return Ok(());
-    }
-    if schedules.is_empty() {
-        println!("no Scheduled Tasks");
-    }
-    for (schedule, row) in schedules.iter().zip(&rows) {
-        println!(
-            "{}  {:24}  {:24}  {:8}  next {:19}  last {}",
-            schedule.id,
-            schedule.name.chars().take(24).collect::<String>(),
-            trigger::describe(&schedule.trigger),
-            if schedule.enabled {
-                "enabled"
-            } else {
-                "paused"
-            },
-            row["next_run"].as_str().unwrap_or("-"),
-            row["last_run"]["status"].as_str().unwrap_or("-"),
-        );
-    }
-    Ok(())
-}
-
-fn schedule_json(schedule: &Schedule) -> Value {
-    let store = TaskStore::for_schedule(&schedule.id).ok();
-    let clock_state = store.as_ref().and_then(|store| store.clock().ok());
-    let latest = match store.as_ref().map(TaskStore::current_run) {
-        Some(Ok(latest)) => latest,
-        Some(Err(error)) => {
-            eprintln!("warning: {}: {error}", schedule.id);
-            None
-        }
-        None => None,
-    };
-    let next = trigger::next_run(
-        schedule,
-        &clock_state.unwrap_or_default(),
-        &clock::system_zone(),
-    )
-    .map(|next| next.strftime("%Y-%m-%d %H:%M:%S").to_string());
-    json!({
-        "id": schedule.id,
-        "name": schedule.name,
-        "project_id": schedule.project_id,
-        "preset_id": schedule.preset_id,
-        "instructions": schedule.instructions,
-        "trigger": schedule.trigger,
-        "enabled": schedule.enabled,
-        "notify_when_done": schedule.notify_when_done,
-        "created_at_ms": schedule.created_at_ms,
-        "next_run": next,
-        "last_run": latest.map(|run| json!({ "run_id": run.run_id, "status": run.status })),
-    })
-}
-
 fn history(args: &Args, json: bool) -> Result<(), String> {
     let schedule = select(args)?;
     let mut runs = TaskStore::for_schedule(&schedule.id)?.runs()?;
@@ -244,54 +192,6 @@ fn history(args: &Args, json: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn run_line(run: &ScheduleRun) -> String {
-    let mut line = format!(
-        "{}  {:15}  {}",
-        run.run_id,
-        run.status.word(),
-        run.scheduled_for.as_deref().unwrap_or("run now")
-    );
-    if let Some(phase) = run.phase.filter(|_| run.status.is_in_progress()) {
-        line.push_str(&format!("  ({})", phase.word()));
-    }
-    if run.late {
-        line.push_str("  late");
-    }
-    if run.needs_attention() {
-        line.push_str("  needs attention");
-    }
-    if let Some(started) = run.started_at_ms.and_then(local_time) {
-        line.push_str(&format!("  started {started}"));
-    }
-    if let Some(ended) = run.ended_at_ms.and_then(local_time) {
-        line.push_str(&format!("  ended {ended}"));
-    }
-    if let Some(code) = run.exit_code {
-        line.push_str(&format!("  exit {code}"));
-    }
-    if let Some(session) = &run.session_id {
-        line.push_str(&format!("  session {session}"));
-    }
-    if let Some(reason) = &run.reason {
-        line.push_str(&format!("  ({reason})"));
-    }
-    if let Some(snippet) = &run.snippet {
-        line.push_str(&format!("\n    {snippet}"));
-    }
-    if let Some(report) = &run.report {
-        line.push_str(&format!(
-            "\n    reported {}: {}",
-            report.status, report.summary
-        ));
-    }
-    line
-}
-
-fn local_time(ms: u64) -> Option<String> {
-    clock::civil_at_ms(ms, &clock::system_zone())
-        .map(|civil| civil.strftime("%Y-%m-%d %H:%M:%S").to_string())
-}
-
 // ── add ──
 
 fn add(args: &Args, json: bool) -> Result<(), String> {
@@ -308,8 +208,15 @@ fn add(args: &Args, json: bool) -> Result<(), String> {
     let project_id = resolve_project(required(args, "project")?)?;
     let preset_id = resolve_preset(required(args, "preset")?, &project_id)?;
     let instructions = add_instructions(args)?;
-    save::check_task_runs(&CliHost, &project_id, &preset_id, instructions.as_deref())
-        .map_err(|refusal| refusal.to_string())?;
+    let check_command = add_check(args)?;
+    save::check_task_runs(
+        &CliHost,
+        &project_id,
+        &preset_id,
+        instructions.as_deref(),
+        check_command.as_deref(),
+    )
+    .map_err(|refusal| refusal.to_string())?;
     let entry = save::new_entry(
         &save::NewTask {
             name: &name,
@@ -317,6 +224,7 @@ fn add(args: &Args, json: bool) -> Result<(), String> {
             preset_id: &preset_id,
             trigger: &trigger,
             instructions: instructions.as_deref(),
+            check_command: check_command.as_deref(),
             enabled: true,
             notify_when_done: notify,
         },
@@ -368,6 +276,19 @@ fn add_instructions(args: &Args) -> Result<Option<String>, String> {
         return Err("--instructions cannot be empty".into());
     }
     Ok(Some(text.clone()))
+}
+
+/// `--check`, as every writer saves it (`save::read_check_command`); checked
+/// with the rest of the task (only beside instructions).
+fn add_check(args: &Args) -> Result<Option<String>, String> {
+    let Some(text) = args.values.get("check") else {
+        return Ok(None);
+    };
+    match save::read_check_command(text) {
+        Ok(None) => Err("--check cannot be empty".into()),
+        Ok(command) => Ok(command),
+        Err(refusal) => Err(format!("--check: {refusal}")),
+    }
 }
 
 /// The Trigger flag given and its Trigger in the stored form, not yet
@@ -557,7 +478,7 @@ fn edit(args: &Args, json: bool) -> Result<(), String> {
     if !edits {
         return Err(format!(
             "nothing to change: give --name, --project, --preset, a Trigger, --instructions, \
-             --notify or --no-notify\n\n{HELP}"
+             --check, --notify or --no-notify\n\n{HELP}"
         ));
     }
     let change = edit_change(args, &schedule)?;
@@ -609,6 +530,13 @@ fn edit_change(args: &Args, schedule: &Schedule) -> Result<ScheduleEdit, String>
             .values
             .get("instructions")
             .map(|text| (!text.trim().is_empty()).then(|| text.clone())),
+        // Absent: unchanged; empty: removed; a command: set.
+        check_command: args
+            .values
+            .get("check")
+            .map(|text| save::read_check_command(text))
+            .transpose()
+            .map_err(|refusal| format!("--check: {refusal}"))?,
     })
 }
 
@@ -637,24 +565,33 @@ fn stored_trigger_value(schedule_id: &str) -> Result<Option<Value>, String> {
         .cloned())
 }
 
-/// A new Project, preset or instructions must still make a task the Host
-/// would run (`save::check_runnable`), as the write routes check it.
+/// A new Project, preset, instructions or check command must still make a
+/// task the Host would run (`save::check_runnable`), and a task keeps its
+/// check command only beside instructions, as the write routes check it.
 fn check_edit_runs(schedule: &Schedule, change: &ScheduleEdit) -> Result<(), String> {
-    let changes_the_run = change.project_id.is_some()
-        || change.preset_id.is_some()
-        || matches!(change.instructions, Some(Some(_)));
-    if !changes_the_run {
-        return Ok(());
-    }
     let instructions = match &change.instructions {
         Some(given) => given.as_deref(),
         None => schedule.instructions.as_deref(),
     };
+    let check_command = match &change.check_command {
+        Some(given) => given.as_deref(),
+        None => schedule.check_command.as_deref(),
+    };
+    save::check_has_instructions(instructions, check_command)
+        .map_err(|refusal| format!("{refusal}; remove it with --check ''"))?;
+    let changes_the_run = change.project_id.is_some()
+        || change.preset_id.is_some()
+        || matches!(change.instructions, Some(Some(_)))
+        || matches!(change.check_command, Some(Some(_)));
+    if !changes_the_run {
+        return Ok(());
+    }
     save::check_task_runs(
         &CliHost,
         change.project_id.as_deref().unwrap_or(&schedule.project_id),
         change.preset_id.as_deref().unwrap_or(&schedule.preset_id),
         instructions,
+        check_command,
     )
     .map_err(|refusal| match (&refusal, &change.instructions) {
         (SaveRefusal::NotAgentPreset(_), None) => {

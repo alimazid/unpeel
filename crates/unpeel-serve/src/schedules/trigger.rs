@@ -455,6 +455,7 @@ mod tests {
             notify_when_done: true,
             created_at_ms: 0,
             clock_reset_at_ms: None,
+            check_command: None,
         };
         let fired = ScheduleClock {
             last_occurrence: Some("2026-03-07T02:30".into()),

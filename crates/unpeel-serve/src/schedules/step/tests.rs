@@ -27,6 +27,7 @@ fn plan() -> LaunchPlan {
         cwd: "/tmp".into(),
         worktree_path: None,
         worktree_branch: None,
+        check_command: None,
         kind: RunKind::Script,
     }
 }
@@ -44,6 +45,7 @@ fn task(trigger: ScheduleTrigger) -> TaskState {
             notify_when_done: true,
             created_at_ms: ms(1, 8, 0, 0),
             clock_reset_at_ms: None,
+            check_command: None,
         },
         clock: ScheduleClock::default(),
         latest_run: None,
@@ -86,6 +88,7 @@ fn running(mut task: TaskState, observation: RunObservation) -> TaskState {
         retry_of: None,
         attempt: None,
         retry_pending: false,
+        check_exit_code: None,
     });
     task.observation = observation;
     task
