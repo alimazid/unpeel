@@ -49,15 +49,6 @@ def body(case):
             grants[who or caller] = {"role": role, "reach": "project"}
         home.write_state(state)
 
-    def tombstone(session_id):
-        try:
-            with open(home.path("session-tombstones.json")) as handle:
-                stored = json.load(handle).get("tombstones", [])
-        except (OSError, ValueError):
-            stored = []
-        found = [t for t in stored if t.get("session_id") == session_id]
-        return found[0] if len(found) == 1 else {"count": len(found)}
-
     def created_by(who, label):
         done = mcp("create", "preset=cat", f"label={label}", who=who)
         try:
@@ -120,7 +111,7 @@ def body(case):
     case.check("the removed session's directory is gone", not os.path.exists(home.path("app-sessions", child)))
 
     # 6. A removed Session leaves a tombstone naming its creator (#100).
-    left = tombstone(child)
+    left = home.tombstone(child)
     case.check("the close left one tombstone naming the creator",
                left.get("spawned_by") == caller and left.get("removed_by") == "close" and "router_id" not in left,
                str(left))
@@ -132,8 +123,8 @@ def body(case):
     case.check("a second helper starts", bool(gone) and wait_running(home, gone), gone)
     run_cli(home, ["rm", gone], timeout=30)
     case.check("the user's removal leaves a tombstone too",
-               tombstone(gone).get("removed_by") == "user" and tombstone(gone).get("spawned_by") == caller,
-               str(tombstone(gone)))
+               home.tombstone(gone).get("removed_by") == "user" and home.tombstone(gone).get("spawned_by") == caller,
+               str(home.tombstone(gone)))
     closed = mcp("close", f"session_id={gone}")
     case.check("closing a helper the user removed succeeds with a note",
                closed.returncode == 0 and f"Session {gone} was already removed (by the user, " in closed.stdout,

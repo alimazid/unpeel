@@ -5,7 +5,9 @@
 //! first writes a tombstone to one ledger in the workspace home,
 //! `<UNPEEL_HOME>/session-tombstones.json`, kept 7 days and at most 1,000
 //! entries. `sessions close` (and the Router's `stop`) of a Session its
-//! caller owned then succeeds with a note instead of "Unknown session id".
+//! caller owned then succeeds with a note instead of "Unknown session id":
+//! the Router owns by `router_id` (the marker it had; it follows a Router
+//! Resume, as markers do), anyone else by `spawned_by`.
 
 use std::path::PathBuf;
 
@@ -75,20 +77,60 @@ impl Ledger {
     }
 
     /// Record one removal, replacing any earlier tombstone of the same
-    /// Session, and prune: past 7 days, then the oldest past 1,000.
+    /// Session.
     pub fn record(&self, tombstone: Tombstone, now_ms: u64) -> Result<(), String> {
+        let replaced = tombstone.session_id.clone();
+        self.edit(now_ms, |earlier| {
+            earlier
+                .into_iter()
+                .filter(|known| known.session_id != replaced)
+                .chain(std::iter::once(tombstone))
+                .collect()
+        })
+    }
+
+    /// The Router `old_id` was resumed as `new_id`: its removed Workers'
+    /// tombstones follow it, as its Worker markers do. A creator never
+    /// follows (a resumed caller loses removal rights, upstream's rule).
+    /// `true` when a tombstone named `old_id`; otherwise nothing is written.
+    pub fn follow_router(&self, old_id: &str, new_id: &str, now_ms: u64) -> Result<bool, String> {
+        let names_old = |tombstone: &Tombstone| tombstone.router_id.as_deref() == Some(old_id);
+        if !self.load().tombstones.iter().any(names_old) {
+            return Ok(false);
+        }
+        self.edit(now_ms, |earlier| {
+            earlier
+                .into_iter()
+                .map(|tombstone| {
+                    if names_old(&tombstone) {
+                        Tombstone {
+                            router_id: Some(new_id.to_owned()),
+                            ..tombstone
+                        }
+                    } else {
+                        tombstone
+                    }
+                })
+                .collect()
+        })?;
+        Ok(true)
+    }
+
+    /// Load → change → prune (past 7 days, then the oldest past 1,000) →
+    /// save, under `<file>.lock`.
+    fn edit(
+        &self,
+        now_ms: u64,
+        change: impl FnOnce(Vec<Tombstone>) -> Vec<Tombstone>,
+    ) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("create {}: {error}", parent.display()))?;
         }
         let _lock = crate::app_state::lock_exclusive(&self.path)?;
-        let replaced = tombstone.session_id.clone();
-        let mut kept: Vec<Tombstone> = self
-            .load()
-            .tombstones
+        let mut kept: Vec<Tombstone> = change(self.load().tombstones)
             .into_iter()
-            .filter(|known| known.session_id != replaced && known.kept_at(now_ms))
-            .chain(std::iter::once(tombstone))
+            .filter(|known| known.kept_at(now_ms))
             .collect();
         kept.sort_by_key(|known| known.removed_at);
         let document = Document {
@@ -100,30 +142,22 @@ impl Ledger {
 
     /// The stored ledger. Missing or unreadable reads as empty: a tombstone
     /// only ever turns an error into a success, so losing one costs nothing
-    /// more than the "Unknown session id" there was before.
+    /// more than the "Unknown session id" there was before. An unreadable
+    /// file is logged, since the next write replaces it.
     fn load(&self) -> Document {
-        std::fs::read(&self.path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
-            .unwrap_or_default()
+        let Ok(raw) = std::fs::read(&self.path) else {
+            return Document::default();
+        };
+        serde_json::from_slice(&raw).unwrap_or_else(|error| {
+            log::warn!("unreadable {}, read as empty: {error}", self.path.display());
+            Document::default()
+        })
     }
 }
 
 impl Tombstone {
     fn kept_at(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.removed_at) <= KEEP_MS
-    }
-
-    /// Whether `caller` owned the Session: the Router by its Worker marker
-    /// alone (a Worker the user restarted lost its marker and is the
-    /// user's, whoever spawned it), anyone else by `spawned_by`.
-    pub fn owned_by(&self, caller: &str, caller_is_router: bool) -> bool {
-        let owner = if caller_is_router {
-            &self.router_id
-        } else {
-            &self.spawned_by
-        };
-        owner.as_deref() == Some(caller)
     }
 
     /// `Session <id> was already removed (by the user, 2026-12-23 14:05);

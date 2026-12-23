@@ -121,6 +121,34 @@ fn a_missing_or_unreadable_ledger_reads_as_empty_and_is_rewritten() {
 }
 
 #[test]
+fn a_resumed_router_keeps_answering_for_the_workers_removed_before() {
+    let (_dir, ledger) = temp_ledger();
+    let worker = |id: &str, router: &str| Tombstone {
+        router_id: Some(router.into()),
+        ..tombstone(id, 5)
+    };
+    ledger.record(worker("w1", "router-1"), 5).unwrap();
+    ledger.record(worker("w2", "router-2"), 5).unwrap();
+    // Resume gives the Router a new id; its Worker markers follow, and so
+    // do its removed Workers' tombstones. Creators do not (upstream's rule).
+    assert!(ledger.follow_router("router-1", "router-1b", 6).unwrap());
+    assert_eq!(
+        ledger.find("w1", 6).and_then(|found| found.router_id),
+        Some("router-1b".into())
+    );
+    assert_eq!(
+        ledger.find("w1", 6).and_then(|found| found.spawned_by),
+        Some("creator".into())
+    );
+    assert_eq!(
+        ledger.find("w2", 6).and_then(|found| found.router_id),
+        Some("router-2".into())
+    );
+    // Nothing names the id: the ledger is left as it was.
+    assert!(!ledger.follow_router("no-router", "other", 6).unwrap());
+}
+
+#[test]
 fn a_write_waits_for_the_ledger_lock() {
     let (dir, ledger) = temp_ledger();
     let path = dir.path().join("session-tombstones.json");
@@ -160,21 +188,6 @@ fn only_a_session_with_a_creator_or_a_router_gets_a_tombstone() {
             .map(|found| found.spawned_by),
         Some(Some("agent-1".into()))
     );
-}
-
-#[test]
-fn the_router_owns_by_marker_and_anyone_else_by_creator() {
-    let worker = Tombstone {
-        spawned_by: Some("agent-1".into()),
-        router_id: Some("router-1".into()),
-        ..tombstone("w1", 1)
-    };
-    assert!(worker.owned_by("router-1", true));
-    assert!(worker.owned_by("agent-1", false));
-    // A Router never owns by creator alone (a Worker the user restarted
-    // lost its marker), and a creator is not the Router.
-    assert!(!worker.owned_by("agent-1", true));
-    assert!(!worker.owned_by("router-1", false));
 }
 
 #[test]

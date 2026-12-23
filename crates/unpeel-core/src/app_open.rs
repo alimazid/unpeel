@@ -175,7 +175,7 @@ fn ensure_companion_running(
     {
         crate::session_ops::remove_session(
             &result.instance.companion_session_id,
-            crate::session_tombstones::RemovedBy::Cleanup,
+            crate::session_tombstones::RemovedBy::Cleanup, // Fork-only (#100)
         )?;
         *result = crate::app_presentations::ensure_app_presentation(ensure)?;
     }

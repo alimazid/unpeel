@@ -79,10 +79,7 @@ fn stop_removed(home: &Home, caller: &str, target: &str) -> Option<Result<Value,
     if home.marker(target).is_some() || (home.facts)(target).is_some() {
         return None;
     }
-    let tombstone = home
-        .tombstones
-        .find(target, home.now_ms)
-        .filter(|tombstone| tombstone.owned_by(caller, true))?;
+    let tombstone = removed_worker(home, caller, target)?;
     Some(return_queue(home, caller, target).map(|returned| {
         json!({
             "session_id": target,
@@ -90,7 +87,7 @@ fn stop_removed(home: &Home, caller: &str, target: &str) -> Option<Result<Value,
             "was_running": false,
             "already_removed": true,
             "returned_items": returned,
-            "note": format!("{}{}", tombstone.already_removed("stop"), returned_note(returned)),
+            "note": already_removed(&tombstone, "stop", returned),
         })
     }))
 }
@@ -157,29 +154,50 @@ pub(super) fn close_at(
     })
 }
 
-/// `close` of `target`, which has no manifest, by `caller`, decided by its
-/// tombstone (#100): `None` without one (the Session is unknown). The
-/// Router owns by marker and gets the Worker's queue back, as on any
-/// close; anyone else owns what it created.
+/// `close` from the Router of `target`, which has no manifest (#100),
+/// decided by its tombstone's `router_id`, the marker it had: its own
+/// Worker's queue comes back, as on any close. `None` for any other caller
+/// (upstream's `spawned_by` rule, `mcp_host`) and with no tombstone
+/// (unknown).
 pub(crate) fn close_removed_at(
     home: &Home,
     caller: &str,
     target: &str,
 ) -> Option<Result<String, String>> {
-    let tombstone = home.tombstones.find(target, home.now_ms)?;
-    let router = home.is_router(caller);
-    Some(match (tombstone.owned_by(caller, router), router) {
-        (false, true) => Err(not_your_worker(target, "close")),
-        (false, false) => Err(crate::mcp_host::not_created_by_caller(target)),
-        (true, true) => return_queue(home, caller, target).map(|returned| {
-            format!(
-                "{}{}",
-                tombstone.already_removed("close"),
-                returned_note(returned)
-            )
-        }),
-        (true, false) => Ok(tombstone.already_removed("close")),
-    })
+    if !home.is_router(caller) {
+        return None;
+    }
+    home.tombstones.find(target, home.now_ms)?;
+    let Some(tombstone) = removed_worker(home, caller, target) else {
+        return Some(Err(not_your_worker(target, "close")));
+    };
+    Some(
+        return_queue(home, caller, target)
+            .map(|returned| already_removed(&tombstone, "close", returned)),
+    )
+}
+
+/// The tombstone of `target` when it was `router`'s Worker.
+fn removed_worker(
+    home: &Home,
+    router: &str,
+    target: &str,
+) -> Option<crate::session_tombstones::Tombstone> {
+    home.tombstones
+        .find(target, home.now_ms)
+        .filter(|tombstone| tombstone.router_id.as_deref() == Some(router))
+}
+
+fn already_removed(
+    tombstone: &crate::session_tombstones::Tombstone,
+    verb: &str,
+    returned: usize,
+) -> String {
+    format!(
+        "{}{}",
+        tombstone.already_removed(verb),
+        returned_note(returned)
+    )
 }
 
 /// Stamp the Worker as touched by its Router, then move its undelivered

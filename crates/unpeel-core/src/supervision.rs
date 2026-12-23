@@ -220,6 +220,14 @@ pub fn on_session_replaced(old_id: &str, replacement_id: Option<&str>) -> Result
     // Resume tears down.
     let inbox = transfer_inbox(&crate::session_inbox::Store::home(), old_id, replacement_id);
     let inbox_moved = inbox.as_ref().is_ok_and(|moved| *moved);
+    // #100: a resumed Router keeps answering for the Workers the Host removed
+    // before, as its Worker markers follow it.
+    if let Some(new_id) = replacement_id.filter(|new_id| *new_id != old_id) {
+        let tombstones = crate::session_tombstones::Ledger::home();
+        if let Err(error) = tombstones.follow_router(old_id, new_id, now_ms()) {
+            log::warn!("tombstones of {old_id}'s removed Workers: {error}");
+        }
+    }
     let outcome = match (outcome, inbox) {
         (Ok(changed), Ok(_)) => Ok(changed),
         (outcome, inbox) => Err([outcome.err(), inbox.err()]

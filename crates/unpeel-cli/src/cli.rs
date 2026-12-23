@@ -1021,7 +1021,7 @@ pub fn run(args: &[String]) -> i32 {
             .and_then(|row| {
                 unpeel_core::session_ops::remove_session(
                     &row.id,
-                    unpeel_core::session_tombstones::RemovedBy::User,
+                    unpeel_core::session_tombstones::RemovedBy::User, // Fork-only (#100)
                 )
                 .map(|_| 0)
             }),

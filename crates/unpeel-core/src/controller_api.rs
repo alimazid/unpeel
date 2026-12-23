@@ -886,7 +886,7 @@ pub fn execute_headless_session_action(
         ControllerSessionAction::ResumeAgent => session_ops::resume_agent(&request.session_id),
         ControllerSessionAction::Remove => session_ops::remove_session(
             &request.session_id,
-            crate::session_tombstones::RemovedBy::User,
+            crate::session_tombstones::RemovedBy::User, // Fork-only (#100)
         ),
         ControllerSessionAction::Reload => session_ops::reload_session(
             &request.session_id,

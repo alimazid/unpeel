@@ -563,6 +563,17 @@ class Home:
     def has_marker(self, session_id, name):
         return os.path.exists(self.path("app-sessions", session_id, name))
 
+    def tombstone(self, session_id):
+        """The one tombstone a removal left for `session_id` (#100), or
+        `{"count": n}` when there are n != 1."""
+        try:
+            with open(self.path("session-tombstones.json")) as handle:
+                stored = json.load(handle).get("tombstones", [])
+        except (OSError, ValueError):
+            stored = []
+        found = [t for t in stored if t.get("session_id") == session_id]
+        return found[0] if len(found) == 1 else {"count": len(found)}
+
     def manifests(self):
         found = {}
         for path in glob.glob(self.path("app-sessions", "*", "manifest.json")):

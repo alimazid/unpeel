@@ -248,26 +248,16 @@ fn a_removed_session_the_router_did_not_own_stays_refused() {
 }
 
 #[test]
-fn a_create_and_remove_caller_closes_a_removed_session_it_created() {
+fn a_plain_create_and_remove_callers_close_of_a_removed_session_stays_upstreams() {
+    // `mcp_host` decides it by `spawned_by` (the PTY matrix's
+    // agent_access_roles); nothing moves here.
     let home = TestHome::new().removed("helper", Some("user-1"), None, RemovedBy::Close);
     home.inbox
         .enqueue("helper", task_for("helper", "queued"), 5)
         .unwrap();
-
-    let closed = close_removed(&home, "user-1", "helper").unwrap().unwrap();
-    assert!(
-        closed.starts_with("Session helper was already removed (by a sessions close, "),
-        "{closed}"
-    );
-    assert!(closed.ends_with("nothing to close."), "{closed}");
-    // Only the Router gets a queue back.
-    assert!(home.inbox.list("user-1").unwrap().pending.is_empty());
+    assert_eq!(close_removed(&home, "user-1", "helper"), None);
+    assert_eq!(home.inbox.list("helper").unwrap().pending.len(), 1);
     assert!(home.inbox.list(ROUTER).unwrap().pending.is_empty());
-
-    let error = close_removed(&home, "agent-2", "helper")
-        .unwrap()
-        .unwrap_err();
-    assert!(error.contains("was not created by this session"), "{error}");
 }
 
 #[test]

@@ -225,11 +225,7 @@ def body(case):
                    (closed.stdout + closed.stderr)[:300])
 
         # 7. A removed Worker is decided by its tombstone (#100).
-        def tombstone(session_id):
-            stored = read_json(home.path("session-tombstones.json")).get("tombstones", [])
-            found = [t for t in stored if t.get("session_id") == session_id]
-            return found[0] if len(found) == 1 else {"count": len(found)}
-        left = tombstone(worker)
+        left = home.tombstone(worker)
         case.check("closing the Worker left one tombstone naming its Router",
                    left.get("router_id") == router and left.get("spawned_by") == router
                    and left.get("removed_by") == "close", str(left))
@@ -249,8 +245,8 @@ def body(case):
         case.check("a third Worker starts", bool(third) and wait_running(home, third), third)
         run_cli(home, ["rm", third], env=environment, timeout=45)
         case.check("the user's removal of a Worker leaves its tombstone",
-                   tombstone(third).get("removed_by") == "user"
-                   and tombstone(third).get("router_id") == router, str(tombstone(third)))
+                   home.tombstone(third).get("removed_by") == "user"
+                   and home.tombstone(third).get("router_id") == router, str(home.tombstone(third)))
         closed = mcp(router, "close", {"session_id": third})[1]
         case.check("the Router's close of a Worker the user removed succeeds with a note",
                    closed.returncode == 0
@@ -258,8 +254,8 @@ def body(case):
                    (closed.stdout + closed.stderr)[:300])
         run_cli(home, ["rm", second], env=environment, timeout=45)
         case.check("the unmarked session's tombstone names no Router",
-                   tombstone(second).get("spawned_by") == router
-                   and "router_id" not in tombstone(second), str(tombstone(second)))
+                   home.tombstone(second).get("spawned_by") == router
+                   and "router_id" not in home.tombstone(second), str(home.tombstone(second)))
         for action in ("close", "stop"):
             refused = mcp(router, action, {"session_id": second})[1]
             case.check(f"the Router's {action} of a removed session that was not its Worker is refused",

@@ -29,7 +29,20 @@ names the caller as owner (the marker's `router_id` for the Router,
 whom and when, and hand back any Inbox items still queued for it. No
 tombstone keeps the "Unknown session id" error; another owner's tombstone
 gets the not-yours refusal. A tombstone never shows in lists, never raises
-a notice, and a live manifest always wins over it.
+a notice, and a live manifest always wins over it. A Router Resume moves
+`router_id` to the new id, as it moves Worker markers; `spawned_by` never
+moves, since a resumed caller loses removal rights over what it created.
+
+## Considered Options
+
+- **Treat every unknown id as already closed.** Rejected: a typo and
+  another agent's Session would succeed too, and "not yours" would stop
+  meaning anything.
+- **Keep the removed Session's folder (or its marker) until the sweep
+  forgets it.** Rejected: removal means the folder is gone, and the
+  retention sweep and the Controllers count folders as Sessions.
+- **Record who ran each `close`.** Not needed for the decision: the note
+  says "by a sessions close", which is true whoever closed it.
 
 ## Consequences
 

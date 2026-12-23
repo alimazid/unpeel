@@ -241,8 +241,9 @@ pub(crate) fn route_close(
     workers::control::route_close(caller, target)
 }
 
-/// `close` by `caller_id` of `target_id`, which has no manifest, decided by
-/// the Session's tombstone (#100). `None` when it has none: unknown.
+/// `close` from the Router of `target_id`, which has no manifest, decided
+/// by the Session's tombstone (#100). `None` for any other caller, or when
+/// it has no tombstone.
 pub(crate) fn close_removed(caller_id: &str, target_id: &str) -> Option<Result<String, String>> {
     let closed = workers::at_home_without_facts(|home| {
         workers::control::close_removed_at(home, caller_id, target_id)
