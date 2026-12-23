@@ -4,13 +4,13 @@
 //! performs the actions in order. Starting a Session, and for an agent Run
 //! waiting for the agent and typing its instructions, runs on an
 //! `unpeel-schedules` helper thread; its outcomes come back over a channel,
-//! like auto-stop's. An agent Run is then followed through the worker's own
-//! activity rows, which the worker passes in every sweep.
+//! like auto-stop's. A task's check command runs on one too (`checks`). An
+//! agent Run is then followed through the worker's own activity rows, which
+//! the worker passes in every sweep.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant};
 
 use jiff::Zoned;
 use unpeel_core::controller_api::{HostCreatePreset, HostCreateProject};
@@ -20,6 +20,7 @@ use unpeel_core::schedules::{RunReport, RunStatus, Schedule, ScheduleClock, Sche
 use unpeel_core::state::Preset;
 
 use super::agent_run::{self, AgentActivity, AgentObservation, AgentStatus, Delivery};
+use super::check::CheckOutcome;
 use super::clock;
 use super::follow;
 use super::launch;
@@ -30,14 +31,6 @@ use super::wake::{self, ClockReading, WakeGate};
 /// A just-started Run's Session may not have published its manifest yet;
 /// until this long after its start a missing manifest means "launching".
 const LAUNCH_GRACE_MS: u64 = 30_000;
-/// How long the helper thread waits for a new Session's manifest.
-const MANIFEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a finished agent Run waits for its screen when it needs the
-/// reply from there.
-const SCREEN_READ_TIMEOUT: Duration = Duration::from_millis(200);
-/// Run Sessions open at the size `session.create` uses.
-const SESSION_COLUMNS: u16 = 120;
-const SESSION_ROWS: u16 = 32;
 
 /// Everything a Run needs to start its Session.
 #[derive(Debug, Clone)]
@@ -67,6 +60,9 @@ pub trait Effects: Send + Sync {
     /// submit its instructions, if it has any. Blocks (up to the readiness
     /// budget) on the helper thread.
     fn deliver(&self, session_id: &str, instructions: Option<&str>) -> Delivery;
+    /// Run a task's check command to its end or its timeout (#96). Blocks
+    /// on the helper thread.
+    fn check(&self, request: CheckRequest) -> CheckOutcome;
     /// The Session's state and its command's exit status, if recorded.
     fn session(&self, session_id: &str) -> (SessionSeen, Option<i32>);
     /// The agent's reply as its screen shows it, for a finished agent Run
@@ -84,6 +80,11 @@ pub trait Effects: Send + Sync {
 /// What a sweep did, for the worker's trace and warnings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SweepEvent {
+    /// A Run was recorded and its task's check command is running.
+    Checking {
+        schedule_id: String,
+        run_id: String,
+    },
     /// A Run was recorded and its Session is being started.
     Started {
         schedule_id: String,
@@ -142,6 +143,11 @@ enum HelperEvent {
         run_id: String,
         delivery: Delivery,
     },
+    /// A Run's check came out (`checks`).
+    Checked {
+        run_id: String,
+        outcome: CheckOutcome,
+    },
 }
 
 /// What a sweep resolves Runs against: the Host's create catalog, plus every
@@ -165,6 +171,10 @@ pub struct Scheduler {
     deliveries: HashMap<String, Delivery>,
     /// Runs whose Session failed to start, until the next step records it.
     spawn_failures: HashMap<String, String>,
+    /// Runs whose check a helper thread is running.
+    checking: HashSet<String>,
+    /// Runs' check outcomes, until their Run line moves past `checking`.
+    check_outcomes: HashMap<String, CheckOutcome>,
     /// How long an agent has to show a working signal after its prompt.
     working_timeout_ms: u64,
     /// Followed Runs (`follow`) whose agent was seen working since their
@@ -208,6 +218,8 @@ impl Scheduler {
             delivering: HashSet::new(),
             deliveries: HashMap::new(),
             spawn_failures: HashMap::new(),
+            checking: HashSet::new(),
+            check_outcomes: HashMap::new(),
             working_timeout_ms: agent_run::WORKING_TIMEOUT_MS,
             seen_working: HashSet::new(),
             run_now: HashMap::new(),
@@ -255,13 +267,15 @@ impl Scheduler {
     }
 
     /// Whether a sweep against `schedules` has anything to do. A Run whose
-    /// Session is starting, or whose instructions are being typed, keeps
+    /// check is running, whose Session is starting, or whose instructions
+    /// are being typed, keeps
     /// the sweeps going after its task is deleted: its helper's outcomes
     /// are drained only by a sweep, and the Session coming up still stops
     /// the task's earlier idle Runs (#30).
     pub fn needs_sweep(&self, schedules: &[Schedule]) -> bool {
         !schedules.is_empty()
             || self.has_pending()
+            || !self.checking.is_empty()
             || !self.launching.is_empty()
             || !self.delivering.is_empty()
     }
@@ -326,6 +340,7 @@ impl Scheduler {
             }
         }
         self.forget_settled_deliveries(&tasks);
+        self.forget_settled_checks(&tasks);
         self.forget_unfollowed(&tasks);
         let before = tasks
             .iter()
@@ -363,6 +378,10 @@ impl Scheduler {
                 HelperEvent::Delivered { run_id, delivery } => {
                     self.delivering.remove(&run_id);
                     self.deliveries.insert(run_id, delivery);
+                }
+                HelperEvent::Checked { run_id, outcome } => {
+                    self.checking.remove(&run_id);
+                    self.check_outcomes.insert(run_id, outcome);
                 }
             }
         }
@@ -457,6 +476,9 @@ impl Scheduler {
     ) -> RunObservation {
         if !follow::follows_session(run) {
             return RunObservation::Idle;
+        }
+        if run.is_checking() {
+            return self.check_observation(run);
         }
         if let Some(error) = self.spawn_failures.remove(&run.run_id) {
             return RunObservation::SpawnFailed(error);
@@ -577,10 +599,25 @@ impl Scheduler {
                         }
                     }
                 }
-                Action::Start { schedule_id, .. }
+                Action::Check { schedule_id, .. }
+                | Action::Start { schedule_id, .. }
                 | Action::Record { schedule_id, .. }
                 | Action::Disable { schedule_id }
                     if held.contains(&schedule_id) => {}
+                Action::Check {
+                    schedule_id,
+                    run,
+                    plan,
+                } => match schedules.iter().find(|schedule| schedule.id == schedule_id) {
+                    Some(schedule) => match self.check(schedule, run, plan, events) {
+                        Ok(TaskWrite::Written) => {}
+                        Ok(TaskWrite::TaskDeleted) => drop_deleted(schedule_id, &mut held, events),
+                        Err(error) => {
+                            self.warn(&schedule_id, format!("recording its Run: {error}"), events)
+                        }
+                    },
+                    None => self.warn(&schedule_id, "no longer defined".into(), events),
+                },
                 Action::Start {
                     schedule_id,
                     run,
@@ -748,149 +785,10 @@ fn new_run_id() -> String {
     format!("run_{}", uuid::Uuid::new_v4().simple())
 }
 
-/// The real Host: Sessions through the core spawn path, state from the
-/// Session's manifest and `startup-exit`, definitions in `app-state.json`.
-pub struct HostEffects;
-
-impl Effects for HostEffects {
-    fn spawn(&self, request: SpawnRequest) -> Result<(), String> {
-        let plan = request.plan;
-        let session = unpeel_core::state::SessionInfo {
-            id: request.session_id.clone(),
-            project_id: plan.project_id,
-            label: unpeel_core::state::initial_session_label(&plan.command, &plan.cwd),
-            custom_title: false,
-            command: plan.command,
-            created_at: clock::epoch_ms(&clock::now()),
-            // The session Host binds a launch without an owner to the Host
-            // owner before publishing its manifest, as for `unpeel new`.
-            owner_principal_id: None,
-            created_by_device_id: None,
-            source_preset_id: Some(plan.preset_id),
-            tag_id: None,
-            worktree_path: plan.worktree_path,
-            worktree_branch: plan.worktree_branch,
-            parent_session_id: None,
-            spawned_by: Some(request.spawned_by),
-            role: None,
-            task: None,
-        };
-        unpeel_core::session_ops::spawn_scheduled_session(
-            session,
-            &plan.cwd,
-            request.hook_port,
-            SESSION_COLUMNS,
-            SESSION_ROWS,
-            unpeel_core::session_host::ScheduleRunLaunch {
-                schedule_id: request.schedule_id,
-                run_id: request.run_id,
-            },
-        )?;
-        wait_for_manifest(&request.session_id, MANIFEST_TIMEOUT)
-    }
-
-    /// The `agentReady` wait of `initial_text`: the agent's first readiness signal
-    /// (program status, a hook, or its idle prompt; never the default
-    /// idle), within its 120 s budget. Then the instructions go in as one
-    /// bracketed paste and Enter, like every prompt typed into an agent.
-    fn deliver(&self, session_id: &str, instructions: Option<&str>) -> Delivery {
-        use unpeel_core::agent_readiness::ReadinessWait;
-        use unpeel_core::initial_text::InitialTextOutcome;
-        let Some(instructions) = instructions else {
-            return match unpeel_core::initial_text::wait_for_agent(session_id) {
-                ReadinessWait::Ready(_) => Delivery::Ready {
-                    at_ms: clock::epoch_ms(&clock::now()),
-                },
-                ReadinessWait::TimedOut => Delivery::NotReady,
-                ReadinessWait::Exited => Delivery::SessionEnded,
-            };
-        };
-        match unpeel_core::initial_text::prompt_when_ready(session_id, instructions) {
-            (InitialTextOutcome::Delivered { .. }, typed_at) => Delivery::Typed {
-                at_ms: typed_at.unwrap_or_else(|| clock::epoch_ms(&clock::now())),
-            },
-            (InitialTextOutcome::ReadinessTimeout, _) => Delivery::NotReady,
-            (InitialTextOutcome::Exited, _) => Delivery::SessionEnded,
-            (InitialTextOutcome::HostNotReady(error), _) => {
-                Delivery::Failed(format!("its Session never answered: {error}"))
-            }
-            (InitialTextOutcome::DeliveryFailed(error), _) => Delivery::Failed(error),
-        }
-    }
-
-    fn run_report(&self, session_id: &str) -> Option<RunReport> {
-        unpeel_core::schedules::run_report::read(session_id)
-    }
-
-    fn screen_reply(&self, session_id: &str, instructions: &str) -> Option<String> {
-        let manifest = unpeel_core::session_host::load_manifest(session_id)?;
-        let prompts = unpeel_core::session_host::active_runtime_id(&manifest)
-            .and_then(unpeel_core::screen_activity::rules_for_runtime)
-            .map(|rules| rules.idle_prompt.clone())
-            .unwrap_or_default();
-        let viewport = unpeel_core::session_host::request_current_viewport_snapshot_with_timeout(
-            session_id,
-            0,
-            None,
-            SCREEN_READ_TIMEOUT,
-        )
-        .ok()?;
-        let screen = viewport
-            .viewport_rows
-            .iter()
-            .map(|row| row.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        crate::completion_snippet::screen_reply(&screen, &prompts, instructions)
-    }
-
-    fn session(&self, session_id: &str) -> (SessionSeen, Option<i32>) {
-        let seen = match unpeel_core::session_host::load_manifest(session_id) {
-            None => SessionSeen::Absent,
-            Some(manifest) if unpeel_core::session_host::manifest_is_live(&manifest) => {
-                SessionSeen::Live
-            }
-            Some(_) => SessionSeen::Stopped,
-        };
-        (
-            seen,
-            unpeel_core::session_host::read_startup_exit(session_id),
-        )
-    }
-
-    fn disable(&self, schedule_id: &str) -> Result<(), String> {
-        use unpeel_core::schedules::save;
-        unpeel_core::app_state::edit(|state| {
-            let list = save::schedules_list_mut(state)?;
-            if let Some(entry) = save::entry_mut(list, schedule_id) {
-                entry.insert("enabled".into(), serde_json::Value::Bool(false));
-            }
-            Ok(())
-        })
-    }
-
-    fn is_defined(&self, schedule_id: &str) -> Result<bool, String> {
-        Ok(unpeel_core::schedule_store::load_schedules()?
-            .iter()
-            .any(|schedule| schedule.id == schedule_id))
-    }
-}
-
-/// A Session that exits at once (a preset that is a bare `exit 3`) still
-/// publishes a manifest, so "it exists" is the whole wait.
-fn wait_for_manifest(session_id: &str, timeout: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if unpeel_core::session_host::load_manifest(session_id).is_some() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Err(format!(
-        "the Session did not start within {} s",
-        timeout.as_secs()
-    ))
-}
+mod checks;
+mod host_effects;
+pub use checks::CheckRequest;
+pub use host_effects::HostEffects;
 
 #[cfg(test)]
 mod tests;

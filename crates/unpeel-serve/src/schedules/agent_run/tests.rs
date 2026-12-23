@@ -42,6 +42,7 @@ fn agent_task() -> TaskState {
             notify_when_done: true,
             created_at_ms: ms(0, 0),
             clock_reset_at_ms: None,
+            check_command: None,
         },
         clock: ScheduleClock::default(),
         latest_run: None,
@@ -55,6 +56,7 @@ fn agent_task() -> TaskState {
             cwd: "/tmp".into(),
             worktree_path: None,
             worktree_branch: None,
+            check_command: None,
             kind: RunKind::Agent {
                 instructions: Some(INSTRUCTIONS.into()),
             },
@@ -92,6 +94,7 @@ fn run_in(phase: RunPhase, status: RunStatus) -> ScheduleRun {
         retry_of: None,
         attempt: None,
         retry_pending: false,
+        check_exit_code: None,
     }
 }
 

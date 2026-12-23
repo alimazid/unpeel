@@ -1181,6 +1181,13 @@ impl HostRuntime {
         emitted: &mut Vec<ServeEvent>,
     ) {
         match event {
+            crate::schedules::SweepEvent::Checking {
+                schedule_id,
+                run_id,
+            } => crate::tracelog::trace(
+                "host-worker",
+                &format!("schedule {schedule_id} Run {run_id} is running its check"),
+            ),
             crate::schedules::SweepEvent::Started {
                 schedule_id,
                 run_id,

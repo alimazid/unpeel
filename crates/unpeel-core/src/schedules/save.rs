@@ -35,6 +35,25 @@ pub fn instructions_limit() -> String {
     format!("{} KiB", MAX_INSTRUCTIONS_BYTES / 1024)
 }
 
+/// The longest check command a task may name (#96).
+pub const MAX_CHECK_COMMAND_BYTES: usize = 4096;
+
+/// A check command as every writer saves it: trimmed, at most
+/// [`MAX_CHECK_COMMAND_BYTES`], without NUL. Blank is none.
+pub fn check_command(raw: &str) -> Result<Option<String>, SaveRefusal> {
+    let command = raw.trim();
+    if command.is_empty() {
+        return Ok(None);
+    }
+    if command.contains('\0') {
+        return Err(SaveRefusal::CheckCommandInvalid);
+    }
+    if command.len() > MAX_CHECK_COMMAND_BYTES {
+        return Err(SaveRefusal::CheckCommandTooLarge);
+    }
+    Ok(Some(command.to_owned()))
+}
+
 /// Why a Trigger cannot be saved, as the Host's clock sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TriggerRefusal {
@@ -55,6 +74,10 @@ pub enum SaveRefusal {
     PresetMissing(String),
     NotAgentPreset(String),
     InstructionsTooLarge,
+    /// A check command on a task without instructions (a script task).
+    CheckNeedsInstructions,
+    CheckCommandTooLarge,
+    CheckCommandInvalid,
     InvalidTrigger(String),
     TriggerInPast(String),
     /// Resuming a task whose Once time has passed: it needs a new time.
@@ -73,6 +96,8 @@ impl SaveRefusal {
             Self::NoPreset | Self::PresetMissing(_) => "preset_missing",
             Self::NotAgentPreset(_) => "not_agent_preset",
             Self::InstructionsTooLarge => "instructions_too_large",
+            Self::CheckNeedsInstructions => "check_needs_instructions",
+            Self::CheckCommandTooLarge | Self::CheckCommandInvalid => "invalid_check_command",
             Self::InvalidTrigger(_) => "invalid_trigger",
             Self::TriggerInPast(_) | Self::ResumeInPast(_) => "trigger_in_past",
             Self::CatalogUnavailable => "host_unavailable",
@@ -108,6 +133,21 @@ impl fmt::Display for SaveRefusal {
                 "the instructions are longer than {}",
                 instructions_limit()
             ),
+            Self::CheckNeedsInstructions => write!(
+                formatter,
+                "a check command needs instructions: only a task on an Agent Preset with \
+                 instructions runs one before its agent"
+            ),
+            Self::CheckCommandTooLarge => write!(
+                formatter,
+                "the check command is longer than {MAX_CHECK_COMMAND_BYTES} bytes"
+            ),
+            Self::CheckCommandInvalid => {
+                write!(
+                    formatter,
+                    "the check command cannot contain a NUL character"
+                )
+            }
             Self::InvalidTrigger(detail) => write!(formatter, "invalid Trigger: {detail}"),
             Self::TriggerInPast(detail) => write!(formatter, "invalid Trigger: {detail}"),
             Self::ResumeInPast(detail) => write!(formatter, "{detail}; give it a new time"),
@@ -153,17 +193,21 @@ pub struct RunTarget<'a> {
     pub cwd: &'a str,
     /// The instructions to type, when there are any.
     pub instructions: Option<&'a str>,
+    /// The check command run before the agent, when there is one.
+    pub check_command: Option<&'a str>,
 }
 
 /// The launch rules, against a catalog: a Project with a folder, an enabled
-/// preset of it or a global one, and instructions (blank ones are none)
-/// only for an Agent Preset, at most [`MAX_INSTRUCTIONS_BYTES`]. A preset
+/// preset of it or a global one, instructions (blank ones are none) only
+/// for an Agent Preset, at most [`MAX_INSTRUCTIONS_BYTES`], and a check
+/// command (blank is none) only beside instructions. A preset
 /// edited into a plain command since the task was saved fails here too,
 /// rather than typing the instructions into a shell.
 pub fn check_runnable<'a>(
     project_id: &str,
     preset_id: &str,
     instructions: Option<&'a str>,
+    check_command: Option<&'a str>,
     projects: &'a [HostCreateProject],
     presets: &'a [HostCreatePreset],
 ) -> Result<RunTarget<'a>, SaveRefusal> {
@@ -192,11 +236,16 @@ pub fn check_runnable<'a>(
             return Err(SaveRefusal::InstructionsTooLarge);
         }
     }
+    let check_command = check_command.filter(|command| !command.trim().is_empty());
+    if check_command.is_some() && instructions.is_none() {
+        return Err(SaveRefusal::CheckNeedsInstructions);
+    }
     Ok(RunTarget {
         project,
         preset,
         cwd,
         instructions,
+        check_command,
     })
 }
 
@@ -206,9 +255,18 @@ pub fn check_task_runs(
     project_id: &str,
     preset_id: &str,
     instructions: Option<&str>,
+    check_command: Option<&str>,
 ) -> Result<(), SaveRefusal> {
     let (projects, presets) = host.catalog().ok_or(SaveRefusal::CatalogUnavailable)?;
-    check_runnable(project_id, preset_id, instructions, &projects, &presets).map(|_| ())
+    check_runnable(
+        project_id,
+        preset_id,
+        instructions,
+        check_command,
+        &projects,
+        &presets,
+    )
+    .map(|_| ())
 }
 
 /// A new task's Trigger, checked by the Host ([`SaveHost::check_trigger`]).
@@ -266,6 +324,7 @@ pub struct NewTask<'a> {
     pub preset_id: &'a str,
     pub trigger: &'a ScheduleTrigger,
     pub instructions: Option<&'a str>,
+    pub check_command: Option<&'a str>,
     pub enabled: bool,
     pub notify_when_done: bool,
 }
@@ -289,6 +348,12 @@ pub fn new_entry(task: &NewTask<'_>, now_ms: u64) -> Value {
     });
     if let Some(instructions) = task.instructions.filter(|text| !text.trim().is_empty()) {
         entry["instructions"] = Value::String(instructions.to_owned());
+    }
+    if let Some(command) = task
+        .check_command
+        .filter(|command| !command.trim().is_empty())
+    {
+        entry["check_command"] = Value::String(command.to_owned());
     }
     entry
 }

@@ -14,6 +14,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[cfg(feature = "native-host")]
+pub mod check_run;
+#[cfg(feature = "native-host")]
 pub mod run_report;
 pub mod run_sessions;
 #[cfg(feature = "native-host")]
@@ -52,6 +54,11 @@ pub struct Schedule {
     /// preset like a script, finished by its command's exit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// A shell command the Host runs before each Run's agent starts (#96,
+    /// ADR 0021): exit 0 starts it, exit 1 records the Run `no_work`, and
+    /// anything else fails the Run. Only a task with instructions has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_command: Option<String>,
     #[serde(default, deserialize_with = "deserialize_trigger")]
     pub trigger: ScheduleTrigger,
     #[serde(default = "default_true")]
@@ -134,6 +141,9 @@ pub struct ScheduleEdit {
     /// `Some(Some(text))` sets the instructions, `Some(None)` removes them.
     /// The writer checks the task's preset takes them.
     pub instructions: Option<Option<String>>,
+    /// `Some(Some(command))` sets the check command, `Some(None)` removes
+    /// it. The writer checks the task has instructions.
+    pub check_command: Option<Option<String>>,
 }
 
 /// `entry`, a task as stored in `app-state.json`, with `edit` applied.
@@ -174,14 +184,19 @@ pub fn apply_edit(
     if let Some(notify) = edit.notify_when_done {
         edited.insert("notify_when_done".into(), Value::Bool(notify));
     }
-    match &edit.instructions {
-        Some(Some(text)) => {
-            edited.insert("instructions".into(), Value::String(text.clone()));
+    for (key, value) in [
+        ("instructions", &edit.instructions),
+        ("check_command", &edit.check_command),
+    ] {
+        match value {
+            Some(Some(text)) => {
+                edited.insert(key.into(), Value::String(text.clone()));
+            }
+            Some(None) => {
+                edited.remove(key);
+            }
+            None => {}
         }
-        Some(None) => {
-            edited.remove("instructions");
-        }
-        None => {}
     }
     if restart {
         edited.insert("clock_reset_at_ms".into(), Value::from(now_ms));
@@ -262,6 +277,8 @@ pub enum RunStatus {
     FailedToStart,
     Failed,
     Skipped,
+    /// The task's check found nothing new (#96): no Session started.
+    NoWork,
     /// A status this build does not know.
     #[default]
     #[serde(other)]
@@ -282,6 +299,7 @@ impl RunStatus {
             Self::FailedToStart => "failed_to_start",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
+            Self::NoWork => "no_work",
             Self::Unknown => "unknown",
         }
     }
@@ -339,6 +357,9 @@ pub struct ScheduleRun {
     /// newer Run of the task comes first. The line is never rewritten.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry_pending: bool,
+    /// How the task's check command exited, when it exited (#96).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_exit_code: Option<i32>,
 }
 
 /// What a Run's own agent said came of it, from its Session's last
@@ -397,14 +418,22 @@ impl ScheduleRun {
             Some(RunPhase::Launching | RunPhase::WaitingReady)
         )
     }
+
+    /// A Run whose task's check is running: it has no Session yet.
+    pub fn is_checking(&self) -> bool {
+        self.status.is_in_progress() && self.phase == Some(RunPhase::Checking)
+    }
 }
 
-/// An agent Run's lifecycle: `launching` (its Session starting),
+/// An agent Run's lifecycle: `checking` (its task's check command running,
+/// no Session yet; kept on a `no_work` or check-failed line), `launching`
+/// (its Session starting),
 /// `waiting_ready` (for the agent's first readiness signal), `prompted`
 /// (instructions typed, no working signal yet), `working`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunPhase {
+    Checking,
     Launching,
     WaitingReady,
     Prompted,
@@ -417,6 +446,7 @@ pub enum RunPhase {
 impl RunPhase {
     pub fn word(self) -> &'static str {
         match self {
+            Self::Checking => "checking",
             Self::Launching => "launching",
             Self::WaitingReady => "waiting_ready",
             Self::Prompted => "prompted",
@@ -510,6 +540,7 @@ mod tests {
                 project_id: "p".into(),
                 preset_id: "ok".into(),
                 instructions: None,
+                check_command: None,
                 trigger: ScheduleTrigger::Daily {
                     time: "09:43".into()
                 },
@@ -750,6 +781,7 @@ mod tests {
             retry_of: None,
             attempt: None,
             retry_pending: false,
+            check_exit_code: None,
         }
     }
 
@@ -814,6 +846,7 @@ mod tests {
             retry_of: None,
             attempt: None,
             retry_pending: false,
+            check_exit_code: None,
         };
         let folded = fold_runs([
             line("run_a", RunStatus::Running),

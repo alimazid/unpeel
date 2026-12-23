@@ -2368,7 +2368,7 @@ pub(crate) fn strip_leaked_herdr_pty_env(cmd: &mut CommandBuilder) {
 
 /// How the login shell relates to the POSIX startup script the host composes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ShellFamily {
+pub(crate) enum ShellFamily {
     /// Bourne-compatible: runs the startup script directly.
     Posix,
     /// fish: valid login shell for env setup, but cannot parse the script.
@@ -2377,7 +2377,7 @@ enum ShellFamily {
     Other,
 }
 
-fn shell_family(shell_path: &str) -> ShellFamily {
+pub(crate) fn shell_family(shell_path: &str) -> ShellFamily {
     match shared::shell_name(shell_path).as_str() {
         "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "mksh" => ShellFamily::Posix,
         "fish" => ShellFamily::Fish,

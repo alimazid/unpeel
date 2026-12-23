@@ -97,6 +97,9 @@ fn create_body(arguments: &Value, state: &Value) -> Result<Value, String> {
     {
         body.insert("instructions".into(), json!(text));
     }
+    if let Some(Some(command)) = check_command(arguments)? {
+        body.insert("checkCommand".into(), json!(command));
+    }
     insert_flags(arguments, &mut body)?;
     Ok(Value::Object(body))
 }
@@ -132,15 +135,31 @@ fn edit_body(arguments: &Value, state: &Value) -> Result<Value, String> {
         let kept = (!text.trim().is_empty()).then_some(text);
         body.insert("instructions".into(), json!(kept));
     }
+    if let Some(command) = check_command(arguments)? {
+        // Empty or null removes it, as the route reads it.
+        body.insert("checkCommand".into(), json!(command));
+    }
     insert_flags(arguments, &mut body)?;
     if body.len() == 1 {
         return Err(
             "edit_schedule has nothing to change: pass name, project_id, preset, \
-trigger, instructions, enabled or notify_when_done."
+trigger, instructions, check_command, enabled or notify_when_done."
                 .into(),
         );
     }
     Ok(Value::Object(body))
+}
+
+/// `check_command`: absent → `None`; `null` or blank → `Some(None)` (an
+/// edit removes it); else the text, which the worker checks.
+fn check_command(arguments: &Value) -> Result<Option<Option<String>>, String> {
+    match arguments.get("check_command") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(text)) if text.trim().is_empty() => Ok(Some(None)),
+        Some(Value::String(text)) => Ok(Some(Some(text.clone()))),
+        Some(_) => Err("check_command must be text".into()),
+    }
 }
 
 /// `enabled` and `notify_when_done`, when given.

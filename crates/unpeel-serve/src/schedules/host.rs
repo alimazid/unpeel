@@ -90,7 +90,7 @@ pub(crate) fn run_now(
 pub(crate) mod test_support {
     use super::*;
     use crate::schedules::agent_run::Delivery;
-    use crate::schedules::runner::{Effects, Scheduler, SessionSeen, SpawnRequest};
+    use crate::schedules::runner::{CheckRequest, Effects, Scheduler, SessionSeen, SpawnRequest};
 
     /// The driver's answer to Run now (`driver.rs` `RunScheduleNow`) on its
     /// own thread, with `schedules` as the definitions it read, for the
@@ -135,6 +135,9 @@ pub(crate) mod test_support {
         }
         fn deliver(&self, _: &str, _: Option<&str>) -> Delivery {
             unreachable!("Run now delivers nothing")
+        }
+        fn check(&self, _: CheckRequest) -> crate::schedules::check::CheckOutcome {
+            unreachable!("Run now runs no check")
         }
         fn session(&self, _: &str) -> (SessionSeen, Option<i32>) {
             unreachable!("Run now observes no Session")

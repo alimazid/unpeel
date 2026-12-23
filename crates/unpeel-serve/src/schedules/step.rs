@@ -17,6 +17,7 @@ use unpeel_core::schedules::{
 };
 
 use super::agent_run::{self, AgentObservation};
+use super::check::{self, CheckOutcome};
 use super::clock;
 use super::follow;
 use super::trigger::Trigger;
@@ -36,6 +37,9 @@ pub struct LaunchPlan {
     pub worktree_path: Option<String>,
     pub worktree_branch: Option<String>,
     pub kind: RunKind,
+    /// The task's check command (`check`): a scheduled Run runs it before
+    /// its agent starts.
+    pub check_command: Option<String>,
 }
 
 /// What a Run of the task follows once its Session is up.
@@ -81,6 +85,10 @@ pub enum RunObservation {
     SpawnFailed(String),
     /// An agent Run's Session is up and its command has not exited.
     Agent(AgentObservation),
+    /// A Run's check command is still running (`check`).
+    Checking,
+    /// A Run's check command came out so.
+    Checked(CheckOutcome),
 }
 
 /// What a step knows of the Host's wakefulness, and the pace of Retries
@@ -144,6 +152,13 @@ pub enum Action {
         schedule_id: String,
         clock: ScheduleClock,
     },
+    /// Record the Run as running and run its task's check command
+    /// (`check`); its outcome decides whether the Session starts.
+    Check {
+        schedule_id: String,
+        run: ScheduleRun,
+        plan: LaunchPlan,
+    },
     /// Record the Run as running and start its Session.
     Start {
         schedule_id: String,
@@ -157,6 +172,18 @@ pub enum Action {
     },
     /// A Once task has had its Run.
     Disable { schedule_id: String },
+}
+
+impl Action {
+    /// The Run line the action writes, if it writes one.
+    pub fn run(&self) -> Option<&ScheduleRun> {
+        match self {
+            Self::Check { run, .. } | Self::Start { run, .. } | Self::Record { run, .. } => {
+                Some(run)
+            }
+            Self::SaveClock { .. } | Self::Disable { .. } => None,
+        }
+    }
 }
 
 /// One step over every task. A task's actions are in the order they must
@@ -198,7 +225,7 @@ impl LatestRun {
     }
 
     fn observe(&mut self, action: &Action) {
-        if let Action::Start { run, .. } | Action::Record { run, .. } = action {
+        if let Some(run) = action.run() {
             self.update(run);
         }
     }
@@ -219,13 +246,22 @@ fn step_task(
         status: task.latest_run.as_ref().map(|run| run.status),
     };
 
-    let finished = finish_latest(task, &mut latest, now_ms);
-    let latest_line = finished.clone().or_else(|| task.latest_run.clone());
-    runs.extend(finished.map(|run| record(schedule_id, run)));
+    let next = next_line(task, now_ms);
+    if let Some(action) = &next {
+        latest.observe(action);
+    }
+    let latest_line = next
+        .as_ref()
+        .and_then(Action::run)
+        .cloned()
+        .or_else(|| task.latest_run.clone());
+    runs.extend(next);
 
+    // Run now starts the agent without its task's check (`check`).
     if let Some(run_id) = &task.run_now {
         let start = RunStart {
             skip_reason: "a Run was already in progress",
+            checks: false,
             ..RunStart::new(run_id.clone(), None, false)
         };
         runs.push(skip_or_launch(task, &mut latest, start, now_ms));
@@ -284,17 +320,17 @@ fn step_task(
     actions.extend(runs);
 }
 
-/// The latest Run's next line, once its Session (or agent) says how it
-/// ended or where it is; it becomes the latest as the clock publishes it.
-fn finish_latest(task: &TaskState, latest: &mut LatestRun, now_ms: u64) -> Option<ScheduleRun> {
-    let finished = finish(
-        task.latest_run.as_ref()?,
-        &task.observation,
-        task.report.as_ref(),
-        now_ms,
-    )?;
-    latest.update(&finished);
-    Some(finished)
+/// The latest Run's next action: once its check came out, its agent
+/// starting or its finished line (`check`); else its next line, once its
+/// Session (or agent) says how it ended or where it is. Either becomes the
+/// latest as the clock publishes it.
+fn next_line(task: &TaskState, now_ms: u64) -> Option<Action> {
+    let run = task.latest_run.as_ref()?;
+    if run.is_checking() {
+        return check::settle(task, run, now_ms);
+    }
+    finish(run, &task.observation, task.report.as_ref(), now_ms)
+        .map(|finished| record(&task.schedule.id, finished))
 }
 
 /// The clock a step leaves: the last occurrence it fired, the next one
@@ -328,6 +364,9 @@ struct RunStart {
     /// A Retry: the Run it retries, and its attempt number.
     retry_of: Option<String>,
     attempt: Option<u32>,
+    /// Whether it runs its task's check command first: every Run but Run
+    /// now.
+    checks: bool,
 }
 
 impl RunStart {
@@ -339,6 +378,7 @@ impl RunStart {
             skip_reason: "the previous Run was still in progress",
             retry_of: None,
             attempt: None,
+            checks: true,
         }
     }
 }
@@ -429,7 +469,9 @@ fn advance(run: &ScheduleRun, observation: &RunObservation, now_ms: u64) -> Opti
         RunObservation::Idle
         | RunObservation::Launching
         | RunObservation::Live
-        | RunObservation::Agent(_) => return None,
+        | RunObservation::Agent(_)
+        | RunObservation::Checking
+        | RunObservation::Checked(_) => return None,
         lost => (RunStatus::Failed, None, session_lost(lost)),
     };
     Some(ScheduleRun {
@@ -453,7 +495,9 @@ pub(super) fn session_lost(observation: &RunObservation) -> Option<String> {
         | RunObservation::Launching
         | RunObservation::Live
         | RunObservation::Exited(_)
-        | RunObservation::Agent(_) => None,
+        | RunObservation::Agent(_)
+        | RunObservation::Checking
+        | RunObservation::Checked(_) => None,
     }
 }
 
@@ -478,8 +522,17 @@ fn launch(task: &TaskState, start: RunStart, now_ms: u64) -> Action {
         retry_of: start.retry_of,
         attempt: start.attempt,
         retry_pending: false,
+        check_exit_code: None,
     };
     match &task.launch {
+        Ok(plan) if start.checks && plan.check_command.is_some() => Action::Check {
+            schedule_id: task.schedule.id.clone(),
+            run: ScheduleRun {
+                phase: Some(RunPhase::Checking),
+                ..run
+            },
+            plan: plan.clone(),
+        },
         Ok(plan) => Action::Start {
             schedule_id: task.schedule.id.clone(),
             run: ScheduleRun {
@@ -524,6 +577,7 @@ fn skipped(
         retry_of: None,
         attempt: None,
         retry_pending: false,
+        check_exit_code: None,
     }
 }
 

@@ -54,6 +54,7 @@ fn task(trigger: ScheduleTrigger, created: u64) -> TaskState {
             notify_when_done: true,
             created_at_ms: created,
             clock_reset_at_ms: None,
+            check_command: None,
         },
         clock: ScheduleClock::default(),
         latest_run: None,
@@ -67,6 +68,7 @@ fn task(trigger: ScheduleTrigger, created: u64) -> TaskState {
             cwd: "/tmp".into(),
             worktree_path: None,
             worktree_branch: None,
+            check_command: None,
             kind: RunKind::Script,
         }),
     }

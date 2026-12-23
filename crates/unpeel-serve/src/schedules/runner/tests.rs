@@ -3,6 +3,7 @@ use crate::schedules::agent_run::AgentStatus;
 use jiff::civil::date;
 use jiff::tz::{self, TimeZone};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use unpeel_core::schedules::{RunPhase, RunReport, ScheduleTrigger};
 
 /// Records what the store held when each Session was started.
@@ -41,6 +42,10 @@ impl Effects for Recording {
             Some(error) => Err(error.clone()),
             None => Ok(()),
         }
+    }
+
+    fn check(&self, _: CheckRequest) -> crate::schedules::check::CheckOutcome {
+        unreachable!("no task here has a check command")
     }
 
     fn deliver(&self, session_id: &str, instructions: Option<&str>) -> Delivery {
@@ -139,6 +144,7 @@ fn schedule(trigger: ScheduleTrigger) -> Schedule {
         notify_when_done: true,
         created_at_ms: clock::epoch_ms(&now(8, 0, 0)),
         clock_reset_at_ms: None,
+        check_command: None,
     }
 }
 
@@ -917,6 +923,7 @@ fn a_host_restart_while_a_run_starts_fails_it() {
             retry_of: None,
             attempt: None,
             retry_pending: false,
+            check_exit_code: None,
         };
         store.append_run(&interrupted).unwrap();
         effects

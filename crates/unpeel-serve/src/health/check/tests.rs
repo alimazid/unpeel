@@ -24,6 +24,7 @@ fn task(id: &str) -> Schedule {
         notify_when_done: true,
         created_at_ms: 0,
         clock_reset_at_ms: None,
+        check_command: None,
     }
 }
 
@@ -46,6 +47,7 @@ fn run(id: &str, status: RunStatus, started: Option<u64>, ended: Option<u64>) ->
         retry_of: None,
         attempt: None,
         retry_pending: false,
+        check_exit_code: None,
     }
 }
 
@@ -687,3 +689,63 @@ fn an_occurrence_held_by_the_wake_gate_is_no_missed_fire_until_ten_minutes_after
 }
 
 mod inbox;
+
+// #96: a Run whose check found nothing new.
+
+fn no_work(id: &str, started: u64) -> ScheduleRun {
+    ScheduleRun {
+        session_id: None,
+        reason: Some("the check found nothing new".into()),
+        phase: Some(RunPhase::Checking),
+        check_exit_code: Some(1),
+        ..run(id, RunStatus::NoWork, Some(started), Some(started + 2_000))
+    }
+}
+
+#[test]
+fn a_no_work_run_is_never_a_finding() {
+    let empty = with_runs(vec![
+        no_work("run_1", T0 + MIN),
+        no_work("run_2", T0 + 2 * MIN),
+    ]);
+    let (_, raised) = checks(&empty, checked_at(T0), &[T0 + 5 * MIN, T0 + 60 * MIN]);
+    assert!(raised.is_empty(), "{raised:?}");
+}
+
+#[test]
+fn a_no_work_run_ends_a_failure_episode_like_a_done_one() {
+    let first = failed(
+        "run_1",
+        T0 + MIN,
+        "the check failed: it exited with status 2",
+    );
+    let (state, raised) = checks(
+        &with_runs(vec![first.clone()]),
+        checked_at(T0),
+        &[T0 + 5 * MIN],
+    );
+    assert_eq!(raised.len(), 1);
+    let quiet = with_runs(vec![first.clone(), no_work("run_2", T0 + 6 * MIN)]);
+    let (state, raised) = checks(&quiet, state, &[T0 + 10 * MIN]);
+    assert!(raised.is_empty(), "{raised:?}");
+    let again = with_runs(vec![
+        first,
+        no_work("run_2", T0 + 6 * MIN),
+        failed(
+            "run_3",
+            T0 + 12 * MIN,
+            "the check failed: it exited with status 2",
+        ),
+    ]);
+    let (_, raised) = checks(&again, state, &[T0 + 15 * MIN]);
+    assert_eq!(raised.len(), 1, "the next failure alerts again: {raised:?}");
+    assert!(raised[0].1.text.contains("run_3"), "{}", raised[0].1.text);
+}
+
+#[test]
+fn a_no_work_run_after_a_skip_ends_the_skip_episode() {
+    let skip = skipped("run_1", T0 + MIN);
+    let quiet = with_runs(vec![skip, no_work("run_2", T0 + 2 * MIN)]);
+    let (_, raised) = checks(&quiet, checked_at(T0), &[T0 + 5 * MIN]);
+    assert!(raised.is_empty(), "{raised:?}");
+}

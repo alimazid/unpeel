@@ -23,6 +23,7 @@ pub fn resolve(
         &schedule.project_id,
         &schedule.preset_id,
         schedule.instructions.as_deref(),
+        schedule.check_command.as_deref(),
         projects,
         presets,
     )
@@ -41,6 +42,7 @@ pub fn resolve(
         } else {
             RunKind::Script
         },
+        check_command: target.check_command.map(str::to_owned),
     })
 }
 
@@ -92,6 +94,7 @@ mod tests {
             notify_when_done: true,
             created_at_ms: 0,
             clock_reset_at_ms: None,
+            check_command: None,
         }
     }
 

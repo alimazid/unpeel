@@ -2,6 +2,7 @@
 //! workspace's tasks from its tick, app open or not (ADR 0004).
 
 pub mod agent_run;
+pub mod check;
 pub mod clock;
 pub mod cron;
 pub mod follow;

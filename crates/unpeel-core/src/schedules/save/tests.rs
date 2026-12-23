@@ -44,16 +44,24 @@ fn catalog() -> (Vec<HostCreateProject>, Vec<HostCreatePreset>) {
 
 fn refusal(project_id: &str, preset_id: &str, instructions: Option<&str>) -> Option<SaveRefusal> {
     let (projects, presets) = catalog();
-    check_runnable(project_id, preset_id, instructions, &projects, &presets).err()
+    check_runnable(
+        project_id,
+        preset_id,
+        instructions,
+        None,
+        &projects,
+        &presets,
+    )
+    .err()
 }
 
 #[test]
 fn a_run_starts_the_projects_own_preset_in_its_folder() {
     let (projects, presets) = catalog();
-    let target = check_runnable("p", "ok", None, &projects, &presets).expect("runs");
+    let target = check_runnable("p", "ok", None, None, &projects, &presets).expect("runs");
     assert_eq!(target.preset.command, "echo mine");
     assert_eq!(target.cwd, "/work");
-    let worktree = check_runnable("wt", "ok", None, &projects, &presets).expect("runs");
+    let worktree = check_runnable("wt", "ok", None, None, &projects, &presets).expect("runs");
     assert_eq!(worktree.preset.command, "echo global");
     assert_eq!(worktree.cwd, "/work-feature");
 }
@@ -90,7 +98,8 @@ fn instructions_are_for_an_agent_preset_only_and_capped() {
         Some(SaveRefusal::InstructionsTooLarge)
     );
     let (projects, presets) = catalog();
-    let target = check_runnable("p", "claude", Some("brief me"), &projects, &presets).unwrap();
+    let target =
+        check_runnable("p", "claude", Some("brief me"), None, &projects, &presets).unwrap();
     assert_eq!(target.instructions, Some("brief me"));
 }
 
@@ -144,6 +153,7 @@ fn a_new_entry_is_the_one_stored_shape() {
         preset_id: "claude",
         trigger: &trigger,
         instructions: Some("brief me"),
+        check_command: None,
         enabled: false,
         notify_when_done: true,
     };
@@ -322,9 +332,50 @@ fn resuming_a_once_whose_time_passed_asks_for_a_new_time() {
 fn a_project_with_no_folder_is_refused_for_every_preset() {
     let host = FakeHost::default();
     for (preset, instructions) in [("ok", None), ("claude", Some("brief me"))] {
-        let refusal = check_task_runs(&host, "no-folder", preset, instructions)
+        let refusal = check_task_runs(&host, "no-folder", preset, instructions, None)
             .expect_err("no folder for a Run to start in");
         assert_eq!(refusal, SaveRefusal::ProjectHasNoFolder("no-folder".into()));
         assert_eq!(refusal.code(), "project_missing", "{preset}");
     }
+}
+
+#[test]
+fn a_check_command_is_trimmed_bounded_and_needs_instructions() {
+    assert_eq!(
+        check_command("  gh api issues --jq length \n"),
+        Ok(Some("gh api issues --jq length".into()))
+    );
+    assert_eq!(check_command(" \t"), Ok(None), "blank is none");
+    let at_limit = "x".repeat(MAX_CHECK_COMMAND_BYTES);
+    assert_eq!(check_command(&at_limit), Ok(Some(at_limit.clone())));
+    let over = format!("{at_limit}x");
+    assert_eq!(check_command(&over), Err(SaveRefusal::CheckCommandTooLarge));
+    assert_eq!(
+        check_command("true\0false"),
+        Err(SaveRefusal::CheckCommandInvalid)
+    );
+    assert_eq!(
+        SaveRefusal::CheckCommandInvalid.code(),
+        "invalid_check_command"
+    );
+
+    let (projects, presets) = catalog();
+    let script = check_runnable("p", "ok", None, Some("true"), &projects, &presets);
+    assert_eq!(script.err(), Some(SaveRefusal::CheckNeedsInstructions));
+    assert_eq!(
+        SaveRefusal::CheckNeedsInstructions.code(),
+        "check_needs_instructions"
+    );
+    let agent = check_runnable(
+        "p",
+        "claude",
+        Some("brief me"),
+        Some("./new.sh"),
+        &projects,
+        &presets,
+    )
+    .expect("an agent task takes a check");
+    assert_eq!(agent.check_command, Some("./new.sh"));
+    let blank = check_runnable("p", "ok", None, Some("  "), &projects, &presets);
+    assert_eq!(blank.map(|target| target.check_command), Ok(None));
 }

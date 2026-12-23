@@ -182,7 +182,8 @@ pub fn advance(
                 .as_ref()
                 .and_then(|d| delivered(run, d, now_ms)),
             Some(RunPhase::Prompted | RunPhase::Working) => follow(run, agent, now_ms),
-            Some(RunPhase::Unknown) | None => None,
+            // A checking Run never reaches here (`check`).
+            Some(RunPhase::Checking | RunPhase::Unknown) | None => None,
         },
         // The Session was closed (by the user, or stopped) while it ran.
         RunObservation::Ended => Some(ended(
