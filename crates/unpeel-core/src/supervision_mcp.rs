@@ -241,6 +241,18 @@ pub(crate) fn route_close(
     workers::control::route_close(caller, target)
 }
 
+/// `close` by `caller_id` of `target_id`, which has no manifest, decided by
+/// the Session's tombstone (#100). `None` when it has none: unknown.
+pub(crate) fn close_removed(caller_id: &str, target_id: &str) -> Option<Result<String, String>> {
+    let closed = workers::at_home_without_facts(|home| {
+        workers::control::close_removed_at(home, caller_id, target_id)
+    })?;
+    if closed.is_ok() {
+        crate::supervision::announce_markers();
+    }
+    Some(closed)
+}
+
 /// The Super Agent half of one `sessions create`: extra parameters read
 /// before the spawn, and the after-spawn step.
 #[derive(Debug, Default)]

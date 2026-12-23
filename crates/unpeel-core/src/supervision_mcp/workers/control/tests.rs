@@ -1,5 +1,6 @@
 use super::*;
 use crate::session_inbox::{ItemKind, NewItem, Priority, Sender};
+use crate::session_tombstones::RemovedBy;
 use crate::supervision::WorkerOrigin;
 use crate::supervision_mcp::workers::tests::{TestHome, NOW, ROUTER};
 use serde_json::json;
@@ -180,6 +181,156 @@ fn a_plain_create_and_remove_callers_close_stays_upstreams() {
         close(&home, "user-1", "w1", Some("user-1"), None, &calls),
         None
     );
+    assert!(calls.taken().is_empty());
+}
+
+fn close_removed(home: &TestHome, caller: &str, target: &str) -> Option<Result<String, String>> {
+    home.run(|ctx| close_removed_at(ctx, caller, target))
+}
+
+#[test]
+fn a_router_closes_a_worker_the_host_already_removed() {
+    let home = TestHome::new().removed("w1", Some(ROUTER), Some(ROUTER), RemovedBy::Cleanup);
+    home.inbox
+        .enqueue("w1", task_for("w1", "queued"), 5)
+        .unwrap();
+
+    let closed = close_removed(&home, ROUTER, "w1")
+        .expect("a tombstone answers")
+        .unwrap();
+    assert!(
+        closed
+            .starts_with("Session w1 was already removed (by the Host's stopped-Session cleanup, "),
+        "{closed}"
+    );
+    assert!(
+        closed.ends_with("nothing to close. The 1 item still queued for it is back in your Inbox."),
+        "{closed}"
+    );
+    // The queue comes back as on any close; nothing else reaches the Router.
+    let inbox = home.inbox.list(ROUTER).unwrap().pending;
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].summary, "queued");
+    assert_eq!(inbox[0].priority, Priority::RideAlong);
+    assert!(home.inbox.list("w1").unwrap().pending.is_empty());
+}
+
+#[test]
+fn a_removed_worker_whose_inbox_was_already_collected_closes_quietly() {
+    let home = TestHome::new().removed("w1", None, Some(ROUTER), RemovedBy::User);
+    let closed = close_removed(&home, ROUTER, "w1").unwrap().unwrap();
+    assert!(
+        closed.starts_with("Session w1 was already removed (by the user, "),
+        "{closed}"
+    );
+    assert!(closed.ends_with("nothing to close."), "{closed}");
+    assert!(home.inbox.list(ROUTER).unwrap().pending.is_empty());
+}
+
+#[test]
+fn a_removed_session_the_router_did_not_own_stays_refused() {
+    let home = TestHome::new()
+        .removed(
+            "other",
+            Some("router-2"),
+            Some("router-2"),
+            RemovedBy::Close,
+        )
+        // Spawned by the Router, but the user restarted it (no marker).
+        .removed("restarted", Some(ROUTER), None, RemovedBy::User);
+    for target in ["other", "restarted"] {
+        let error = close_removed(&home, ROUTER, target).unwrap().unwrap_err();
+        assert!(
+            error.contains("not one of your Workers"),
+            "{target}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_create_and_remove_caller_closes_a_removed_session_it_created() {
+    let home = TestHome::new().removed("helper", Some("user-1"), None, RemovedBy::Close);
+    home.inbox
+        .enqueue("helper", task_for("helper", "queued"), 5)
+        .unwrap();
+
+    let closed = close_removed(&home, "user-1", "helper").unwrap().unwrap();
+    assert!(
+        closed.starts_with("Session helper was already removed (by a sessions close, "),
+        "{closed}"
+    );
+    assert!(closed.ends_with("nothing to close."), "{closed}");
+    // Only the Router gets a queue back.
+    assert!(home.inbox.list("user-1").unwrap().pending.is_empty());
+    assert!(home.inbox.list(ROUTER).unwrap().pending.is_empty());
+
+    let error = close_removed(&home, "agent-2", "helper")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.contains("was not created by this session"), "{error}");
+}
+
+#[test]
+fn a_session_with_no_tombstone_is_left_unknown() {
+    let home = TestHome::new();
+    assert_eq!(close_removed(&home, ROUTER, "never-existed"), None);
+    assert_eq!(close_removed(&home, "user-1", "never-existed"), None);
+}
+
+#[test]
+fn a_router_stop_of_a_worker_the_host_already_removed_succeeds() {
+    let home = TestHome::new().removed("w1", Some(ROUTER), Some(ROUTER), RemovedBy::User);
+    home.inbox.enqueue("w1", task_for("w1", "late"), 5).unwrap();
+    let calls = Calls::default();
+
+    let stopped = stop(&home, ROUTER, "w1", &calls).unwrap();
+    assert!(calls.taken().is_empty(), "nothing is left to stop");
+    assert_eq!(stopped["session_id"], "w1");
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["was_running"], false);
+    assert_eq!(stopped["already_removed"], true);
+    assert_eq!(stopped["returned_items"], 1);
+    let note = stopped["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("Session w1 was already removed (by the user, "),
+        "{note}"
+    );
+    assert!(
+        note.ends_with("nothing to stop. The 1 item still queued for it is back in your Inbox."),
+        "{note}"
+    );
+    assert_eq!(home.inbox.list(ROUTER).unwrap().pending.len(), 1);
+}
+
+#[test]
+fn a_router_stop_of_a_removed_session_it_did_not_own_or_that_never_existed_is_refused() {
+    let home = TestHome::new()
+        .removed("other", None, Some("router-2"), RemovedBy::Cleanup)
+        .removed("helper", Some("user-1"), None, RemovedBy::Close);
+    let calls = Calls::default();
+    for target in ["other", "helper", "never-existed"] {
+        let error = stop(&home, ROUTER, target, &calls).unwrap_err();
+        assert!(
+            error.contains("not one of your Workers"),
+            "{target}: {error}"
+        );
+    }
+    assert!(calls.taken().is_empty());
+}
+
+#[test]
+fn a_live_session_wins_over_a_stale_tombstone() {
+    // Its removal failed after the tombstone was written: it still runs,
+    // and without its marker it is the user's.
+    let home = TestHome::new().session("kept", true).removed(
+        "kept",
+        Some(ROUTER),
+        Some(ROUTER),
+        RemovedBy::User,
+    );
+    let calls = Calls::default();
+    let error = stop(&home, ROUTER, "kept", &calls).unwrap_err();
+    assert!(error.contains("not one of your Workers"), "{error}");
     assert!(calls.taken().is_empty());
 }
 

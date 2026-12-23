@@ -884,7 +884,10 @@ pub fn execute_headless_session_action(
         .map(|_| ()),
         ControllerSessionAction::RestartAgent => session_ops::restart_agent(&request.session_id),
         ControllerSessionAction::ResumeAgent => session_ops::resume_agent(&request.session_id),
-        ControllerSessionAction::Remove => session_ops::remove_session(&request.session_id),
+        ControllerSessionAction::Remove => session_ops::remove_session(
+            &request.session_id,
+            crate::session_tombstones::RemovedBy::User,
+        ),
         ControllerSessionAction::Reload => session_ops::reload_session(
             &request.session_id,
             hook_port,

@@ -4,8 +4,10 @@ The role lives in `app-state.json` `mcp_orchestrators[<session id>]` and the
 MCP host re-reads it on every call, so a running agent gains or loses it
 without a restart. Read (the default) cannot create or close sessions; Write
 sends without the approval prompt; Create & remove (`manage`) starts
-sessions and removes only the ones it started. Driven through `unpeel mcp`,
-which is the same dispatcher an agent's MCP server uses.
+sessions and removes only the ones it started. A close of one it started
+that is already gone succeeds with a note, by the Session's tombstone
+(#100). Driven through `unpeel mcp`, which is the same dispatcher an
+agent's MCP server uses.
 """
 
 import json
@@ -31,21 +33,37 @@ def body(case):
         return
     caller, bystander = ids
 
-    def mcp(*words):
-        env = dict(os.environ, UNPEEL_HOME=home.root, UNPEEL_TEST="1", UNPEEL_SESSION_ID=caller, **TRUST_SESSION_ENV)
+    def mcp(*words, who=None):
+        env = dict(os.environ, UNPEEL_HOME=home.root, UNPEEL_TEST="1", UNPEEL_SESSION_ID=who or caller, **TRUST_SESSION_ENV)
         return subprocess.run(
             [BINARY, "mcp", "sessions", *words],
             capture_output=True, text=True, timeout=60, env=env, cwd=CRATES,
         )
 
-    def set_role(role):
+    def set_role(role, who=None):
         state = home.state()
         grants = state.setdefault("mcp_orchestrators", {})
         if role is None:
-            grants.pop(caller, None)
+            grants.pop(who or caller, None)
         else:
-            grants[caller] = {"role": role, "reach": "project"}
+            grants[who or caller] = {"role": role, "reach": "project"}
         home.write_state(state)
+
+    def tombstone(session_id):
+        try:
+            with open(home.path("session-tombstones.json")) as handle:
+                stored = json.load(handle).get("tombstones", [])
+        except (OSError, ValueError):
+            stored = []
+        found = [t for t in stored if t.get("session_id") == session_id]
+        return found[0] if len(found) == 1 else {"count": len(found)}
+
+    def created_by(who, label):
+        done = mcp("create", "preset=cat", f"label={label}", who=who)
+        try:
+            return json.loads(done.stdout).get("session_id", "")
+        except ValueError:
+            return ""
 
     def screen(session_id):
         return run_cli(home, ["screen", session_id]).stdout
@@ -100,6 +118,37 @@ def body(case):
     closed = mcp("close", f"session_id={child}")
     case.check("Create & remove removes its own session", closed.returncode == 0, closed.stderr[:200])
     case.check("the removed session's directory is gone", not os.path.exists(home.path("app-sessions", child)))
+
+    # 6. A removed Session leaves a tombstone naming its creator (#100).
+    left = tombstone(child)
+    case.check("the close left one tombstone naming the creator",
+               left.get("spawned_by") == caller and left.get("removed_by") == "close" and "router_id" not in left,
+               str(left))
+    again = mcp("close", f"session_id={child}")
+    case.check("closing it again succeeds and says it was already removed",
+               again.returncode == 0 and f"Session {child} was already removed (by a sessions close, " in again.stdout
+               and "nothing to close." in again.stdout, (again.stdout + again.stderr)[:300])
+    gone = created_by(caller, "gone")
+    case.check("a second helper starts", bool(gone) and wait_running(home, gone), gone)
+    run_cli(home, ["rm", gone], timeout=30)
+    case.check("the user's removal leaves a tombstone too",
+               tombstone(gone).get("removed_by") == "user" and tombstone(gone).get("spawned_by") == caller,
+               str(tombstone(gone)))
+    closed = mcp("close", f"session_id={gone}")
+    case.check("closing a helper the user removed succeeds with a note",
+               closed.returncode == 0 and f"Session {gone} was already removed (by the user, " in closed.stdout,
+               (closed.stdout + closed.stderr)[:300])
+    unknown = mcp("close", "session_id=00000000-0000-4000-8000-000000000000")
+    case.check("an id that never existed is still unknown",
+               unknown.returncode != 0 and "Unknown session id" in unknown.stderr, unknown.stderr[:200])
+    set_role("manage", who=bystander)
+    theirs = created_by(bystander, "theirs")
+    case.check("another session's helper starts", bool(theirs) and wait_running(home, theirs), theirs)
+    run_cli(home, ["rm", theirs], timeout=30)
+    refused = mcp("close", f"session_id={theirs}")
+    case.check("a removed helper someone else created stays refused",
+               refused.returncode != 0 and "not created by this session" in refused.stderr, refused.stderr[:200])
+    set_role(None, who=bystander)
 
     set_role(None)
     for session_id in ids:

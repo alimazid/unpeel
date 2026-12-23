@@ -2090,12 +2090,17 @@ fn teardown_session_files(session_id: &str) -> Result<(), String> {
 
 /// Destructive remove: serialize against restart/remove for this Session,
 /// stop and delete its host, then prune every shared reference to its id.
-pub fn remove_session(session_id: &str) -> Result<(), String> {
+/// `removed_by` goes on its tombstone (fork-only, #100).
+pub fn remove_session(
+    session_id: &str,
+    removed_by: crate::session_tombstones::RemovedBy,
+) -> Result<(), String> {
     let _lifecycle_lock = lock_session_lifecycle(session_id)?;
     // Refuse the destructive half when the identity indexes cannot even be
     // read. That keeps a corrupt settings/order file from turning a recoverable
     // Session into an unprunable dangling id.
     validate_shared_session_reference_files()?;
+    crate::session_tombstones::leave(session_id, removed_by); // Fork-only (#100)
     remove_session_unlocked(session_id)
 }
 
@@ -2116,6 +2121,8 @@ pub fn remove_stopped_session(session_id: &str) -> Result<bool, String> {
         return Ok(false);
     }
     validate_shared_session_reference_files()?;
+    // Fork-only (#100)
+    crate::session_tombstones::leave(session_id, crate::session_tombstones::RemovedBy::Cleanup);
     remove_session_unlocked(session_id)?;
     Ok(true)
 }

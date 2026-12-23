@@ -2,7 +2,9 @@
 //! the router-touch stamp a Router write leaves on its Worker (§17.7,
 //! §18.1.11), and the Router's capped waits (§17.1). For a Router caller,
 //! stop and close authority is the Worker marker alone: a Worker the user
-//! restarted lost its marker and is the user's, whoever spawned it.
+//! restarted lost its marker and is the user's, whoever spawned it. A
+//! Session the Host already removed is decided by its tombstone (#100):
+//! a `close` or `stop` its owner asks for succeeds with a note.
 
 use serde_json::{json, Value};
 
@@ -43,7 +45,8 @@ that session from the sidebar."
         return Err("You cannot stop yourself.".into());
     }
     if !home.works_for(target, caller) {
-        return Err(not_your_worker(target, "stop"));
+        return stop_removed(home, caller, target)
+            .unwrap_or_else(|| Err(not_your_worker(target, "stop")));
     }
     let facts = (home.facts)(target)
         .ok_or_else(|| format!("Session '{target}' is no longer available."))?;
@@ -66,6 +69,29 @@ that session from the sidebar."
     limit. If the user restarts it, it is theirs.{}",
             returned_note(returned)
         ),
+    }))
+}
+
+/// `stop` of a Worker the Host already removed, by its tombstone: `None`
+/// unless the Session is gone (a live one always wins) and was `caller`'s
+/// Worker.
+fn stop_removed(home: &Home, caller: &str, target: &str) -> Option<Result<Value, String>> {
+    if home.marker(target).is_some() || (home.facts)(target).is_some() {
+        return None;
+    }
+    let tombstone = home
+        .tombstones
+        .find(target, home.now_ms)
+        .filter(|tombstone| tombstone.owned_by(caller, true))?;
+    Some(return_queue(home, caller, target).map(|returned| {
+        json!({
+            "session_id": target,
+            "stopped": true,
+            "was_running": false,
+            "already_removed": true,
+            "returned_items": returned,
+            "note": format!("{}{}", tombstone.already_removed("stop"), returned_note(returned)),
+        })
     }))
 }
 
@@ -92,7 +118,10 @@ pub(crate) fn route_close(
         spawned_by: target.session.spawned_by.as_deref(),
         role: target.session.role.as_deref(),
     };
-    let closed = at_home(|home| close_at(home, &closing, &crate::session_ops::remove_session))?;
+    let remove = |id: &str| {
+        crate::session_ops::remove_session(id, crate::session_tombstones::RemovedBy::Close)
+    };
+    let closed = at_home(|home| close_at(home, &closing, &remove))?;
     if closed.is_ok() {
         crate::supervision::announce_markers();
     }
@@ -128,10 +157,41 @@ pub(super) fn close_at(
     })
 }
 
+/// `close` of `target`, which has no manifest, by `caller`, decided by its
+/// tombstone (#100): `None` without one (the Session is unknown). The
+/// Router owns by marker and gets the Worker's queue back, as on any
+/// close; anyone else owns what it created.
+pub(crate) fn close_removed_at(
+    home: &Home,
+    caller: &str,
+    target: &str,
+) -> Option<Result<String, String>> {
+    let tombstone = home.tombstones.find(target, home.now_ms)?;
+    let router = home.is_router(caller);
+    Some(match (tombstone.owned_by(caller, router), router) {
+        (false, true) => Err(not_your_worker(target, "close")),
+        (false, false) => Err(crate::mcp_host::not_created_by_caller(target)),
+        (true, true) => return_queue(home, caller, target).map(|returned| {
+            format!(
+                "{}{}",
+                tombstone.already_removed("close"),
+                returned_note(returned)
+            )
+        }),
+        (true, false) => Ok(tombstone.already_removed("close")),
+    })
+}
+
 /// Stamp the Worker as touched by its Router, then move its undelivered
 /// items to the Router as ride-along. Returns how many moved.
 fn hand_back(home: &Home, router: &str, worker: &str) -> Result<usize, String> {
     touch(home, worker);
+    return_queue(home, router, worker)
+}
+
+/// Move the Worker's undelivered items to the Router as ride-along. A
+/// removed Worker gets no router-touch stamp: it has no edges left.
+fn return_queue(home: &Home, router: &str, worker: &str) -> Result<usize, String> {
     home.inbox
         .move_pending(worker, router)
         .map_err(|error| format!("The Inbox of {worker} could not be returned to you: {error}"))

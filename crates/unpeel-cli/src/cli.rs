@@ -1018,7 +1018,13 @@ pub fn run(args: &[String]) -> i32 {
             .and_then(|row| unpeel_core::session_ops::stop_session(&row.id).map(|_| 0)),
         "rm" | "remove" | "close" => reference_arg()
             .and_then(|reference| resolve(&reference))
-            .and_then(|row| unpeel_core::session_ops::remove_session(&row.id).map(|_| 0)),
+            .and_then(|row| {
+                unpeel_core::session_ops::remove_session(
+                    &row.id,
+                    unpeel_core::session_tombstones::RemovedBy::User,
+                )
+                .map(|_| 0)
+            }),
         "transcript" => transcript(&parsed).map(|_| 0),
         "open" => Ok(crate::open_cli::run(&args[1..])),
         "settings" => match args.get(1).map(String::as_str) {
