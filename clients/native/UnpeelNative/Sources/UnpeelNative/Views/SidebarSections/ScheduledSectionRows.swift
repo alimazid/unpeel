@@ -20,6 +20,8 @@ enum ScheduledRunIndicator: Equatable, Sendable {
     case needsYou
     case failed
     case skipped
+    /// The task's check found nothing new (#96).
+    case noWork
     case unknown
 
     init(_ status: RemoteScheduleRunStatus) {
@@ -29,6 +31,7 @@ enum ScheduledRunIndicator: Equatable, Sendable {
         case .needsYou: self = .needsYou
         case .failed, .failedToStart: self = .failed
         case .skipped: self = .skipped
+        case .noWork: self = .noWork
         case .other: self = .unknown
         }
     }
@@ -53,6 +56,7 @@ enum ScheduledRunIndicator: Equatable, Sendable {
         case .failed: return "Failed"
         case .failedToStart: return "Failed to start"
         case .skipped: return "Skipped"
+        case .noWork: return "Nothing new"
         case .other(let word): return word
         }
     }

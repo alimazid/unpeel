@@ -329,7 +329,9 @@ history, newest first; a Run carries `report: {status, summary, atMs}`
 once its own Session reported and `needsAttention: true` while that report
 is blocked and the Run has not failed, #81, additive; a Retry carries
 `retryOf` and `attempt`, and a failed attempt awaiting one `retryPending:
-true`, #90, additive). Both read the disk,
+true`, #90, additive; a task with a check command lists `checkCommand`, and
+a Run whose check exited carries `checkExitCode`, with the status `no_work`
+when it found nothing new, #96, additive). Both read the disk,
 never the scheduler: definitions from `app-state.json`, the next run from
 the `clock.json` the worker publishes and the Runs from `runs.jsonl`.
 Bootstrap's `schedulesRevision` moves whenever either route would answer
@@ -456,6 +458,38 @@ Run notice and no health-check alert. Test Hosts (`UNPEEL_TEST=1`) may
 shorten the awake minute and the spacing with `UNPEEL_SCHEDULE_AWAKE_MS`
 and `UNPEEL_SCHEDULE_RETRY_SPACING_MS`.
 
+**Check commands** ([ADR 0021](../adr/0021-a-scheduled-tasks-check-command-decides-whether-its-agent-starts.md),
+#96). A task on an Agent Preset with instructions may name `check_command`
+(trimmed, at most 4,096 bytes, no NUL; every writer runs
+`save::check_command` and refuses one on a task without instructions). Each
+scheduled Run, an occurrence or a Retry but never Run now, runs it once,
+after the wake gate and before any Session: the step emits `Action::Check`,
+the Run line is `running` in phase `checking` (so an occurrence due
+meanwhile is skipped and Run now refused, as for any Run in progress), and
+an `unpeel-schedules` helper runs it (`runner/checks.rs`,
+`unpeel_core::schedules::check_run`): in the user's login shell (`-l -c`,
+`/bin/sh` for a shell that is neither POSIX nor fish) as typed, in the
+Project folder, with the Host's environment (no Session id) plus
+`UNPEEL_SCHEDULE_ID` and `UNPEEL_SCHEDULE_RUN_ID`, stdin empty, stdout (its
+first 64 KiB) and stderr (its last 4 KiB) captured, in its own process
+group. One still running after `check::TIMEOUT_MS` (5 minutes) is killed by
+that group, only once its leader is proven the Host's (its recorded start
+time, or its own unreaped child). The outcome comes back to the next step
+(`schedules::check::settle`): exit 0 starts the agent as before, its
+instructions followed by `Check output:` and the stdout (trailing blank
+lines dropped, cut at 8,000 characters with a mark, no block when it
+printed nothing), the line keeping `check_exit_code: 0`; exit 1 is
+`no_work` ("the check found nothing new", start and end times, exit code,
+no Session); anything else, a signal, the timeout, a check that would not
+start, or a Host that stopped while it ran is `failed`, its reason starting
+`the check failed:` with the exit code or signal and the last stderr line
+(at most 200 characters), and it gets the Retry above, which runs the check
+again. A `no_work` Run never notifies (not even with Notify when done), is
+never a health-check finding, takes no Session or keep-limit slot, and
+leaves the task's newest Run Session listed. The Host keeps no watermark;
+a check keeps its own state. Test Hosts may shorten the timeout with
+`UNPEEL_SCHEDULE_CHECK_TIMEOUT_MS`.
+
 ### Health check (fork-only, #84)
 
 `crate::health` runs in the workspace worker once per rescan when due:
@@ -473,7 +507,8 @@ time):
    `failed_to_start`, or whose newest Run is a `skipped` one with no Run
    started since. Only a line recorded after the last check is news, so
    history never alerts. One alert per task episode: again only after a Run
-   of it is done (failed) or starts (skipped). A failed attempt with a
+   of it is done or found nothing new (failed; a `no_work` Run, #96, is
+   never a finding itself) or starts (skipped). A failed attempt with a
    Retry pending is no outcome yet (#90): its last attempt, or the newer
    Run that dropped the Retry, speaks for the task, so a dropped Retry
    alerts nothing.

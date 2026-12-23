@@ -31,13 +31,15 @@ struct ScheduledSectionModelTests {
     @Test
     func everyRunStatusHasADotAndAWord() {
         let statuses: [RemoteScheduleRunStatus] = [
-            .running, .done, .needsYou, .failed, .failedToStart, .skipped, .other("paused_forever"),
+            .running, .done, .needsYou, .failed, .failedToStart, .skipped, .noWork,
+            .other("paused_forever"),
         ]
         #expect(statuses.map(ScheduledRunIndicator.init) == [
-            .running, .done, .needsYou, .failed, .failed, .skipped, .unknown,
+            .running, .done, .needsYou, .failed, .failed, .skipped, .noWork, .unknown,
         ])
         #expect(statuses.map(ScheduledRunIndicator.statusText) == [
-            "Running", "Done", "Needs you", "Failed", "Failed to start", "Skipped", "paused_forever",
+            "Running", "Done", "Needs you", "Failed", "Failed to start", "Skipped", "Nothing new",
+            "paused_forever",
         ])
     }
 

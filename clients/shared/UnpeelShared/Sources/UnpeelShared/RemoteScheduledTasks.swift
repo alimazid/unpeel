@@ -241,6 +241,8 @@ public enum RemoteScheduleRunStatus: Equatable, Hashable, Sendable, Decodable {
     case failedToStart
     case failed
     case skipped
+    /// The task's check found nothing new (#96): no Session started.
+    case noWork
     case other(String)
 
     public init(rawValue: String) {
@@ -251,6 +253,7 @@ public enum RemoteScheduleRunStatus: Equatable, Hashable, Sendable, Decodable {
         case "failed_to_start": self = .failedToStart
         case "failed": self = .failed
         case "skipped": self = .skipped
+        case "no_work": self = .noWork
         default: self = .other(rawValue)
         }
     }
@@ -263,6 +266,7 @@ public enum RemoteScheduleRunStatus: Equatable, Hashable, Sendable, Decodable {
         case .failedToStart: return "failed_to_start"
         case .failed: return "failed"
         case .skipped: return "skipped"
+        case .noWork: return "no_work"
         case .other(let word): return word
         }
     }

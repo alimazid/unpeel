@@ -79,11 +79,15 @@ struct RemoteScheduledTasksTests {
     }
 
     @Test func everyRunStatusTheHostWritesHasAName() throws {
-        let words = ["running", "done", "needs_you", "failed_to_start", "failed", "skipped", "paused_forever"]
+        let words = [
+            "running", "done", "needs_you", "failed_to_start", "failed", "skipped", "no_work", "paused_forever",
+        ]
         let decoded = try words.map { word in
             try JSONDecoder().decode(RemoteScheduleRunStatus.self, from: Data("\"\(word)\"".utf8))
         }
-        #expect(decoded == [.running, .done, .needsYou, .failedToStart, .failed, .skipped, .other("paused_forever")])
+        #expect(decoded == [
+            .running, .done, .needsYou, .failedToStart, .failed, .skipped, .noWork, .other("paused_forever"),
+        ])
         #expect(decoded.map(\.rawValue) == words)
     }
 
