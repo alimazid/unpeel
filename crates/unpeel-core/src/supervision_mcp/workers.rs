@@ -25,6 +25,8 @@ pub(super) struct Home<'a> {
     pub inbox: Store,
     /// The worktrees made for Workers (`supervision_worktrees`).
     pub worktrees: crate::supervision_worktrees::Ledger,
+    /// Removed Sessions and who owned them (`session_tombstones`, #100).
+    pub tombstones: crate::session_tombstones::Ledger,
     pub facts: &'a dyn Fn(&str) -> Option<Facts>,
     pub now_ms: u64,
 }
@@ -82,6 +84,7 @@ pub(super) fn at_home<T>(body: impl FnOnce(&Home) -> T) -> T {
         sessions_root: crate::app_paths::app_sessions_root(),
         inbox: Store::home(),
         worktrees: crate::supervision_worktrees::Ledger::home(),
+        tombstones: crate::session_tombstones::Ledger::home(),
         facts: &facts,
         now_ms: crate::supervision::now_ms(),
     })
@@ -96,6 +99,7 @@ pub(super) fn at_home_without_facts<T>(body: impl FnOnce(&Home) -> T) -> T {
         sessions_root: crate::app_paths::app_sessions_root(),
         inbox: Store::home(),
         worktrees: crate::supervision_worktrees::Ledger::home(),
+        tombstones: crate::session_tombstones::Ledger::home(),
         facts: &no_facts,
         now_ms: crate::supervision::now_ms(),
     })

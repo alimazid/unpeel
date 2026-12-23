@@ -367,6 +367,12 @@ def body(case):
                            "status": "done"})
         case.check("a report waits while the Router is busy",
                    any(i.get("summary") == "R THIRD across a Resume" for i in inbox(successor)[0]))
+        # A Worker the Host removed under the Router's old id (#100).
+        gone = "00000000-0000-4000-8000-0000000000aa"
+        with open(home.path("session-tombstones.json"), "w") as handle:
+            json.dump({"tombstones": [{"session_id": gone, "router_id": successor,
+                                       "removed_at": int(time.time() * 1000),
+                                       "removed_by": "cleanup"}]}, handle)
         stopped = run_cli(home, ["stop", successor], env=environment, timeout=45)
         # Resume needs the provider's durable state, which a fake never writes.
         home.seed_resume_data(successor)
@@ -399,6 +405,13 @@ def body(case):
         case.check("the resumed Router may close its stopped Worker",
                    closed.returncode == 0 and not os.path.exists(home.path("app-sessions", wq)),
                    (closed.stdout + closed.stderr)[:300])
+        case.check("a Worker removed before the Resume follows the Router's new id",
+                   home.tombstone(gone).get("router_id") == resumed_id, str(home.tombstone(gone)))
+        closed = mcp(resumed_id, "close", {"session_id": gone})[1]
+        case.check("the resumed Router's close of it says it was already removed",
+                   closed.returncode == 0
+                   and f"Session {gone} was already removed (by the Host's stopped-Session cleanup, "
+                   in closed.stdout, (closed.stdout + closed.stderr)[:300])
         service.wait_for(settled(resumed_id), timeout=30)
 
         # 9. Clear: the Workers become the user's.

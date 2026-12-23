@@ -3632,21 +3632,47 @@ fn tool_close_session(args: &Value) -> Result<String, String> {
     if target_id == caller.session.id {
         return Err("A session cannot close itself. Ask the user to close it.".into());
     }
-    let target = load_manifest(target_id).ok_or_else(|| {
-        format!("Unknown session id '{target_id}'. Use list to find valid targets.")
-    })?;
+    let Some(target) = load_manifest(target_id) else {
+        return close_removed(&caller, target_id); // Fork-only (#100)
+    };
     // Fork-only: a Router closes its Workers, by marker alone.
     if let Some(routed) = crate::supervision_mcp::route_close(&caller, &target) {
         return routed;
     }
     if target.session.spawned_by.as_deref() != Some(caller.session.id.as_str()) {
-        return Err(format!(
-            "Session '{target_id}' was not created by this session, so it stays user-owned. \
-Ask the user to close it."
-        ));
+        return Err(not_created_by_caller(target_id));
     }
-    crate::session_ops::remove_session(target_id)?;
+    // Fork-only (#100): the tombstone's `removed_by`.
+    crate::session_ops::remove_session(target_id, crate::session_tombstones::RemovedBy::Close)?;
     Ok(format!("Removed session {target_id}."))
+}
+
+/// Fork-only (#100): `close` of a Session the Host already removed,
+/// decided by its tombstone the way a live one is decided: the Router's
+/// Workers by marker (`supervision_mcp::close_removed`), else what the
+/// caller created. No tombstone keeps "Unknown session id".
+fn close_removed(caller: &HostedSessionManifest, target_id: &str) -> Result<String, String> {
+    if let Some(routed) = crate::supervision_mcp::close_removed(&caller.session.id, target_id) {
+        return routed;
+    }
+    let tombstone = crate::session_tombstones::Ledger::home()
+        .find(target_id, crate::supervision::now_ms())
+        .ok_or_else(|| {
+            format!("Unknown session id '{target_id}'. Use list to find valid targets.")
+        })?;
+    if tombstone.spawned_by.as_deref() != Some(caller.session.id.as_str()) {
+        return Err(not_created_by_caller(target_id));
+    }
+    Ok(tombstone.already_removed("close"))
+}
+
+/// `close`'s refusal for a Session the caller did not create (fork-only:
+/// shared with `close_removed`).
+fn not_created_by_caller(target_id: &str) -> String {
+    format!(
+        "Session '{target_id}' was not created by this session, so it stays user-owned. Ask \
+the user to close it."
+    )
 }
 
 /// Project to operate on: explicit argument, else the calling session's own

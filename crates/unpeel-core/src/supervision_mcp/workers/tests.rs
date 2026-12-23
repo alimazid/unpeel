@@ -11,6 +11,7 @@ pub(crate) struct TestHome {
     pub sessions_root: PathBuf,
     pub inbox: Store,
     pub worktrees: crate::supervision_worktrees::Ledger,
+    pub tombstones: crate::session_tombstones::Ledger,
     pub state: Value,
     pub sessions: HashMap<String, Facts>,
 }
@@ -27,6 +28,9 @@ impl TestHome {
             inbox: Store::at(root.path().join("session-inboxes")),
             worktrees: crate::supervision_worktrees::Ledger::at(
                 root.path().join("supervision").join("worktrees.json"),
+            ),
+            tombstones: crate::session_tombstones::Ledger::at(
+                root.path().join("session-tombstones.json"),
             ),
             sessions_root,
             _root: root,
@@ -91,6 +95,7 @@ impl TestHome {
             sessions_root: self.sessions_root.clone(),
             inbox: self.inbox.clone(),
             worktrees: self.worktrees.clone(),
+            tombstones: self.tombstones.clone(),
             facts: &lookup,
             now_ms: NOW,
         })
@@ -98,6 +103,25 @@ impl TestHome {
 
     pub fn marker(&self, id: &str) -> Option<WorkerMarker> {
         read_worker_marker_in(&self.sessions_root.join(id))
+    }
+
+    /// A Session the Host already removed: no dir, only its tombstone.
+    pub fn removed(
+        self,
+        id: &str,
+        spawned_by: Option<&str>,
+        router_id: Option<&str>,
+        removed_by: crate::session_tombstones::RemovedBy,
+    ) -> Self {
+        let tombstone = crate::session_tombstones::Tombstone {
+            session_id: id.into(),
+            spawned_by: spawned_by.map(str::to_string),
+            router_id: router_id.map(str::to_string),
+            removed_at: NOW - 60_000,
+            removed_by,
+        };
+        self.tombstones.record(tombstone, NOW - 60_000).unwrap();
+        self
     }
 }
 

@@ -8,7 +8,8 @@ The Worker's report reaches the Router's Inbox with no approval prompt
 `sessions current` shows the Worker's card. The Router's waits are capped
 at 5 s. `sessions stop` stops the Worker without removing it and returns
 what its Inbox still held; `close` removes only the Router's own Workers,
-by marker alone.
+by marker alone. A Worker already removed is decided by its tombstone
+(#100): the Router's `close` and `stop` of it succeed with a note.
 """
 
 import json
@@ -222,6 +223,51 @@ def body(case):
         case.check("close removes the Router's own Worker",
                    closed.returncode == 0 and not os.path.exists(home.path("app-sessions", worker)),
                    (closed.stdout + closed.stderr)[:300])
+
+        # 7. A removed Worker is decided by its tombstone (#100).
+        left = home.tombstone(worker)
+        case.check("closing the Worker left one tombstone naming its Router",
+                   left.get("router_id") == router and left.get("spawned_by") == router
+                   and left.get("removed_by") == "close", str(left))
+        again = mcp(router, "close", {"session_id": worker})[1]
+        case.check("the Router's second close of it succeeds and says it was already removed",
+                   again.returncode == 0
+                   and f"Session {worker} was already removed (by a sessions close, " in again.stdout,
+                   (again.stdout + again.stderr)[:300])
+        stopped, done, _ = mcp(router, "stop", {"session_id": worker})
+        case.check("the Router's stop of the removed Worker succeeds",
+                   done.returncode == 0 and stopped.get("stopped") is True
+                   and stopped.get("already_removed") is True and stopped.get("was_running") is False
+                   and "was already removed" in stopped.get("note", ""),
+                   (done.stdout + done.stderr)[:300])
+        third = mcp(router, "create", {"preset": "cat", "project_id": "q"})[0].get("session_id", "")
+        workers.append(third)
+        case.check("a third Worker starts", bool(third) and wait_running(home, third), third)
+        run_cli(home, ["rm", third], env=environment, timeout=45)
+        case.check("the user's removal of a Worker leaves its tombstone",
+                   home.tombstone(third).get("removed_by") == "user"
+                   and home.tombstone(third).get("router_id") == router, str(home.tombstone(third)))
+        closed = mcp(router, "close", {"session_id": third})[1]
+        case.check("the Router's close of a Worker the user removed succeeds with a note",
+                   closed.returncode == 0
+                   and f"Session {third} was already removed (by the user, " in closed.stdout,
+                   (closed.stdout + closed.stderr)[:300])
+        run_cli(home, ["rm", second], env=environment, timeout=45)
+        case.check("the unmarked session's tombstone names no Router",
+                   home.tombstone(second).get("spawned_by") == router
+                   and "router_id" not in home.tombstone(second), str(home.tombstone(second)))
+        for action in ("close", "stop"):
+            refused = mcp(router, action, {"session_id": second})[1]
+            case.check(f"the Router's {action} of a removed session that was not its Worker is refused",
+                       refused.returncode != 0 and "not one of your Workers" in refused.stderr,
+                       refused.stderr[:300])
+        unknown = mcp(router, "close", {"session_id": "00000000-0000-4000-8000-000000000000"})[1]
+        case.check("the Router's close of an id that never existed is still unknown",
+                   unknown.returncode != 0 and "Unknown session id" in unknown.stderr,
+                   unknown.stderr[:300])
+        case.check("none of it reached the Router's Inbox",
+                   not any("already removed" in json.dumps(item) for item in router_inbox()),
+                   str(router_inbox())[:400])
     finally:
         for session_id in [router, user, *workers]:
             if session_id and os.path.isdir(home.path("app-sessions", session_id)):

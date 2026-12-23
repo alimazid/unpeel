@@ -171,6 +171,9 @@ pub mod session_inbox;
 pub mod session_input;
 #[cfg(feature = "native-host")]
 pub mod session_ops;
+// Fork-only (#100)
+#[cfg(feature = "native-host")]
+pub mod session_tombstones;
 #[cfg(feature = "native-host")]
 pub mod setup;
 // Fork-only
