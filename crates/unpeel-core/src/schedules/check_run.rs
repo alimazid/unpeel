@@ -1,6 +1,7 @@
 //! Running a Scheduled Task's check command (#96, ADR 0021): in the user's
 //! login shell, as typed, in the task's Project folder, with the Host's
-//! environment plus the task and Run ids. No Session and no PTY: stdin is
+//! environment less what a Session's launch strips (and any Session id),
+//! plus the task and Run ids. No Session and no PTY: stdin is
 //! empty, stdout and stderr are captured (bounded), and the check runs in
 //! its own process group. One still running at its deadline is killed by
 //! that group, only once the group's leader is proven to be the process
@@ -105,15 +106,7 @@ fn command(program: &str, process: &CheckProcess<'_>) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    session_host::strip_leaked_herdr_process_env(&mut command);
-    // No Session: nothing in the check may claim one.
-    for key in [
-        "UNPEEL_SESSION_ID",
-        "UNPEEL_RUNTIME_GENERATION",
-        crate::session_identity::TRUST_EXPORTED_ID_ENV,
-    ] {
-        command.env_remove(key);
-    }
+    session_host::strip_inherited_process_env(&mut command);
     command
         .env("TERM_PROGRAM", "Unpeel")
         .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))

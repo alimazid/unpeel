@@ -342,16 +342,19 @@ fn a_project_with_no_folder_is_refused_for_every_preset() {
 #[test]
 fn a_check_command_is_trimmed_bounded_and_needs_instructions() {
     assert_eq!(
-        check_command("  gh api issues --jq length \n"),
+        read_check_command("  gh api issues --jq length \n"),
         Ok(Some("gh api issues --jq length".into()))
     );
-    assert_eq!(check_command(" \t"), Ok(None), "blank is none");
+    assert_eq!(read_check_command(" \t"), Ok(None), "blank is none");
     let at_limit = "x".repeat(MAX_CHECK_COMMAND_BYTES);
-    assert_eq!(check_command(&at_limit), Ok(Some(at_limit.clone())));
+    assert_eq!(read_check_command(&at_limit), Ok(Some(at_limit.clone())));
     let over = format!("{at_limit}x");
-    assert_eq!(check_command(&over), Err(SaveRefusal::CheckCommandTooLarge));
     assert_eq!(
-        check_command("true\0false"),
+        read_check_command(&over),
+        Err(SaveRefusal::CheckCommandTooLarge)
+    );
+    assert_eq!(
+        read_check_command("true\0false"),
         Err(SaveRefusal::CheckCommandInvalid)
     );
     assert_eq!(

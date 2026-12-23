@@ -14,6 +14,9 @@ public struct RemoteScheduleCreate: Encodable, Equatable, Sendable {
     public let trigger: RemoteScheduleTrigger
     /// Only for an Agent Preset; nil sends none.
     public let instructions: String?
+    /// The task's check command (#96), only beside instructions; nil sends
+    /// none. Duplicate copies it; the app's form never sets one.
+    public let checkCommand: String?
     public let enabled: Bool
     public let notifyWhenDone: Bool
 
@@ -23,6 +26,7 @@ public struct RemoteScheduleCreate: Encodable, Equatable, Sendable {
         presetID: String,
         trigger: RemoteScheduleTrigger,
         instructions: String?,
+        checkCommand: String? = nil,
         enabled: Bool,
         notifyWhenDone: Bool
     ) {
@@ -31,6 +35,7 @@ public struct RemoteScheduleCreate: Encodable, Equatable, Sendable {
         self.presetID = presetID
         self.trigger = trigger
         self.instructions = instructions
+        self.checkCommand = checkCommand
         self.enabled = enabled
         self.notifyWhenDone = notifyWhenDone
     }

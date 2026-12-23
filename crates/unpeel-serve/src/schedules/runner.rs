@@ -175,6 +175,9 @@ pub struct Scheduler {
     checking: HashSet<String>,
     /// Runs' check outcomes, until their Run line moves past `checking`.
     check_outcomes: HashMap<String, CheckOutcome>,
+    /// What each checked Run typed (its instructions and check output),
+    /// while it is its task's latest Run: its reply on screen is below it.
+    typed_after_check: HashMap<String, String>,
     /// How long an agent has to show a working signal after its prompt.
     working_timeout_ms: u64,
     /// Followed Runs (`follow`) whose agent was seen working since their
@@ -220,6 +223,7 @@ impl Scheduler {
             spawn_failures: HashMap::new(),
             checking: HashSet::new(),
             check_outcomes: HashMap::new(),
+            typed_after_check: HashMap::new(),
             working_timeout_ms: agent_run::WORKING_TIMEOUT_MS,
             seen_working: HashSet::new(),
             run_now: HashMap::new(),
@@ -555,10 +559,14 @@ impl Scheduler {
     ) -> ScheduleRun {
         let wants_screen =
             run.status == RunStatus::Done && run.prompted_at_ms.is_some() && run.snippet.is_none();
-        let instructions = schedules
-            .iter()
-            .find(|schedule| schedule.id == schedule_id)
-            .and_then(|schedule| schedule.instructions.as_deref())
+        let typed = self.typed_after_check.get(&run.run_id).map(String::as_str);
+        let instructions = typed
+            .or_else(|| {
+                schedules
+                    .iter()
+                    .find(|schedule| schedule.id == schedule_id)
+                    .and_then(|schedule| schedule.instructions.as_deref())
+            })
             .unwrap_or_default();
         match run.session_id.as_deref().filter(|_| wants_screen) {
             Some(session_id) => ScheduleRun {
@@ -697,6 +705,14 @@ impl Scheduler {
             return Ok(recorded);
         }
         self.launching.insert(run.run_id.clone());
+        if let Some(typed) = plan
+            .kind
+            .instructions()
+            .filter(|_| run.check_exit_code == Some(0))
+        {
+            self.typed_after_check
+                .insert(run.run_id.clone(), typed.to_owned());
+        }
         let request = SpawnRequest {
             spawned_by: schedule.spawned_by(),
             schedule_id: schedule.id.clone(),

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "note": "Fork-only: Scheduled Tasks. Host state on disk (`seed`) and the exact `GET /mobile/schedules` and `GET /mobile/schedules/runs` bodies a Host answers from it (`responses`). The Rust Host test seeds a private root from `seed` and compares its answer to `responses` (except `revision`, whose value is opaque); the Swift tests decode `responses` with the shared DTOs. Run status and Trigger kind are open sets: a Controller renders a value it does not know generically. A Run's `report` (#81, additive, absent until there is one) is its own Session's last `sessions report` during the Run: `status` (an open set) and `summary`, with `atMs` when it was sent. `needsAttention` (#81, additive, `true` or absent) is the Host's word that the Run needs the user: its report is `blocked` and the Run has not failed. A Controller shows it as needing attention whatever its Run status, and never derives that from `report` itself. A Retry (#90, ADR 0017, additive) is a new Run of the same `scheduledFor`, never `late`: its `retryOf` names the failed Run it retries and `attempt` its attempt number (both absent on a first attempt). `retryPending` (`true` or absent) marks a failed attempt the Host will retry unless a newer Run of the task comes first; its line is never rewritten, and its `snippet` says the same in words, so a Controller may ignore the three fields (the Swift DTOs do).",
+  "note": "Fork-only: Scheduled Tasks. Host state on disk (`seed`) and the exact `GET /mobile/schedules` and `GET /mobile/schedules/runs` bodies a Host answers from it (`responses`). The Rust Host test seeds a private root from `seed` and compares its answer to `responses` (except `revision`, whose value is opaque); the Swift tests decode `responses` with the shared DTOs. Run status and Trigger kind are open sets: a Controller renders a value it does not know generically. A Run's `report` (#81, additive, absent until there is one) is its own Session's last `sessions report` during the Run: `status` (an open set) and `summary`, with `atMs` when it was sent. `needsAttention` (#81, additive, `true` or absent) is the Host's word that the Run needs the user: its report is `blocked` and the Run has not failed. A Controller shows it as needing attention whatever its Run status, and never derives that from `report` itself. A Retry (#90, ADR 0017, additive) is a new Run of the same `scheduledFor`, never `late`: its `retryOf` names the failed Run it retries and `attempt` its attempt number (both absent on a first attempt). `retryPending` (`true` or absent) marks a failed attempt the Host will retry unless a newer Run of the task comes first; its line is never rewritten, and its `snippet` says the same in words, so a Controller may ignore the three fields (the Swift DTOs do). A task with a check command (#96, ADR 0021, additive) lists `checkCommand`; while its check runs the Run is `running` with no Session, a Run whose check exited carries `checkExitCode`, and one whose check found nothing new has the status `no_work` and no Session.",
   "seed": {
     "appState": {
       "schedules": [
@@ -57,6 +57,16 @@
           "instructions": "write the nightly report",
           "trigger": { "kind": "daily", "time": "22:00" },
           "created_at_ms": 1793000000000
+        },
+        {
+          "id": "sch_checked",
+          "name": "Issue sweep",
+          "project_id": "p",
+          "preset_id": "claude",
+          "instructions": "triage the new issues",
+          "check_command": "./new-issues.sh",
+          "trigger": { "kind": "daily", "time": "08:00" },
+          "created_at_ms": 1792900000000
         }
       ]
     },
@@ -209,6 +219,50 @@
           "reason": "the previous Run was still in progress",
           "snippet": null
         }
+      ],
+      "sch_checked": [
+        {
+          "run_id": "run_found",
+          "scheduled_for": "2026-11-04T08:00",
+          "started_at_ms": 1793775600000,
+          "ended_at_ms": 1793775900000,
+          "status": "done",
+          "late": false,
+          "session_id": "3c2b1a09-8f7e-4d6c-b5a4-938271605f4e",
+          "exit_code": null,
+          "reason": null,
+          "snippet": "Three new issues triaged.",
+          "phase": "working",
+          "prompted_at_ms": 1793775610000,
+          "check_exit_code": 0
+        },
+        {
+          "run_id": "run_empty",
+          "scheduled_for": "2026-11-05T08:00",
+          "started_at_ms": 1793862000000,
+          "ended_at_ms": 1793862002000,
+          "status": "no_work",
+          "late": false,
+          "session_id": null,
+          "exit_code": null,
+          "reason": "the check found nothing new",
+          "snippet": null,
+          "phase": "checking",
+          "check_exit_code": 1
+        },
+        {
+          "run_id": "run_checking",
+          "scheduled_for": "2026-11-06T08:00",
+          "started_at_ms": 1793948400000,
+          "ended_at_ms": null,
+          "status": "running",
+          "late": false,
+          "session_id": null,
+          "exit_code": null,
+          "reason": null,
+          "snippet": null,
+          "phase": "checking"
+        }
       ]
     }
   },
@@ -321,6 +375,31 @@
             "reason": "the agent is waiting for an answer",
             "snippet": null
           }
+        },
+        {
+          "id": "sch_checked",
+          "name": "Issue sweep",
+          "projectID": "p",
+          "presetID": "claude",
+          "instructions": "triage the new issues",
+          "checkCommand": "./new-issues.sh",
+          "trigger": { "kind": "daily", "time": "08:00" },
+          "enabled": true,
+          "notifyWhenDone": true,
+          "createdAtMs": 1792900000000,
+          "nextRun": null,
+          "lastRun": {
+            "runID": "run_checking",
+            "scheduledFor": "2026-11-06T08:00",
+            "startedAtMs": 1793948400000,
+            "endedAtMs": null,
+            "status": "running",
+            "late": false,
+            "sessionID": null,
+            "exitCode": null,
+            "reason": null,
+            "snippet": null
+          }
         }
       ]
     },
@@ -429,6 +508,52 @@
             "reason": "API Error: Can't reach the API server (ENOTFOUND)",
             "snippet": "Retry pending (attempt 1 of 3 failed): API Error: Can't reach the API server (ENOTFOUND)",
             "retryPending": true
+          }
+        ]
+      }
+    },
+    "checkRuns": {
+      "query": { "scheduleID": "sch_checked" },
+      "body": {
+        "scheduleID": "sch_checked",
+        "runs": [
+          {
+            "runID": "run_checking",
+            "scheduledFor": "2026-11-06T08:00",
+            "startedAtMs": 1793948400000,
+            "endedAtMs": null,
+            "status": "running",
+            "late": false,
+            "sessionID": null,
+            "exitCode": null,
+            "reason": null,
+            "snippet": null
+          },
+          {
+            "runID": "run_empty",
+            "scheduledFor": "2026-11-05T08:00",
+            "startedAtMs": 1793862000000,
+            "endedAtMs": 1793862002000,
+            "status": "no_work",
+            "late": false,
+            "sessionID": null,
+            "exitCode": null,
+            "reason": "the check found nothing new",
+            "snippet": null,
+            "checkExitCode": 1
+          },
+          {
+            "runID": "run_found",
+            "scheduledFor": "2026-11-04T08:00",
+            "startedAtMs": 1793775600000,
+            "endedAtMs": 1793775900000,
+            "status": "done",
+            "late": false,
+            "sessionID": "3c2b1a09-8f7e-4d6c-b5a4-938271605f4e",
+            "exitCode": null,
+            "reason": null,
+            "snippet": "Three new issues triaged.",
+            "checkExitCode": 0
           }
         ]
       }

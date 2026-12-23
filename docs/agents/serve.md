@@ -461,24 +461,32 @@ and `UNPEEL_SCHEDULE_RETRY_SPACING_MS`.
 **Check commands** ([ADR 0021](../adr/0021-a-scheduled-tasks-check-command-decides-whether-its-agent-starts.md),
 #96). A task on an Agent Preset with instructions may name `check_command`
 (trimmed, at most 4,096 bytes, no NUL; every writer runs
-`save::check_command` and refuses one on a task without instructions). Each
-scheduled Run, an occurrence or a Retry but never Run now, runs it once,
+`save::read_check_command` and refuses one on a task without instructions
+with `save::check_has_instructions`). Each scheduled Run, an occurrence or
+a Retry but never Run now, runs it once,
 after the wake gate and before any Session: the step emits `Action::Check`,
 the Run line is `running` in phase `checking` (so an occurrence due
 meanwhile is skipped and Run now refused, as for any Run in progress), and
 an `unpeel-schedules` helper runs it (`runner/checks.rs`,
 `unpeel_core::schedules::check_run`): in the user's login shell (`-l -c`,
 `/bin/sh` for a shell that is neither POSIX nor fish) as typed, in the
-Project folder, with the Host's environment (no Session id) plus
-`UNPEEL_SCHEDULE_ID` and `UNPEEL_SCHEDULE_RUN_ID`, stdin empty, stdout (its
-first 64 KiB) and stderr (its last 4 KiB) captured, in its own process
-group. One still running after `check::TIMEOUT_MS` (5 minutes) is killed by
-that group, only once its leader is proven the Host's (its recorded start
-time, or its own unreaped child). The outcome comes back to the next step
+Project folder, with the Host's environment less what a Session's launch
+strips and any Session id (`session_host::strip_inherited_process_env`),
+plus `UNPEEL_SCHEDULE_ID` and `UNPEEL_SCHEDULE_RUN_ID`, stdin empty,
+stdout (its first 64 KiB) and stderr (its last 4 KiB) captured, in its own
+process group. One still running after `check::TIMEOUT_MS` (5 minutes) is
+killed by that group, only once its leader is proven the Host's (its
+recorded start time, or its own unreaped child); a check orphaned by a Host
+restart is not killed (its Run fails as interrupted). A check that exits
+while a background child holds its output open counts as still running.
+The outcome comes back to the next step
 (`schedules::check::settle`): exit 0 starts the agent as before, its
 instructions followed by `Check output:` and the stdout (trailing blank
-lines dropped, cut at 8,000 characters with a mark, no block when it
-printed nothing), the line keeping `check_exit_code: 0`; exit 1 is
+lines dropped, cut at 8,000 characters with a mark, or sooner with its own
+mark to keep the whole within one prompt, no block when it printed
+nothing), the line keeping `check_exit_code: 0` (the Run reads a reply off
+its agent's screen below that whole text, or below the instructions alone
+after a Host restart); exit 1 is
 `no_work` ("the check found nothing new", start and end times, exit code,
 no Session); anything else, a signal, the timeout, a check that would not
 start, or a Host that stopped while it ran is `failed`, its reason starting

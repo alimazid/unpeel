@@ -275,6 +275,22 @@ fn a_long_check_output_is_cut_at_8000_characters_with_a_mark() {
     );
 }
 
+/// Instructions near what one prompt may type leave the output less room;
+/// its mark then says why it was cut, never "at 8,000 characters".
+#[test]
+fn an_output_cut_to_fit_long_instructions_says_so() {
+    let limit = unpeel_core::initial_text::MAX_INITIAL_TEXT_BYTES;
+    let instructions = "i".repeat(limit - 200);
+    let typed = with_output(&instructions, &"o".repeat(1_000));
+    assert!(typed.len() <= limit, "{} bytes", typed.len());
+    let block = typed
+        .strip_prefix(&format!("{instructions}\n\nCheck output:\n"))
+        .expect("the block follows the instructions");
+    let (kept, mark) = block.split_at(block.find('\n').expect("a mark line"));
+    assert!(!kept.is_empty() && kept.len() < 200 && kept.chars().all(|c| c == 'o'));
+    assert_eq!(mark, "\n[check output cut to fit the instructions]");
+}
+
 #[test]
 fn a_failed_check_fails_its_run_and_its_retry_runs_the_check_again() {
     let reason = "the check failed: it exited with status 2; stderr: gh: Not Found";

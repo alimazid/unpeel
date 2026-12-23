@@ -276,10 +276,12 @@ def check_cli_writes(case, home, task_id, commands):
                and listed[task_id].get("check_command") is None, detail(cleared))
     cli(home, "schedules", "edit", task_id, "--check", f"  {commands['manual']}  ")
     listed = {row["id"]: row for row in json.loads(cli(home, "schedules", "list", "--json").stdout)}
-    case.check("edit --check sets it, trimmed, and list shows it",
+    plain = cli(home, "schedules", "list").stdout
+    case.check("edit --check sets it, trimmed, and both lists show it",
                stored(home)[task_id].get("check_command") == commands["manual"]
-               and listed[task_id].get("check_command") == commands["manual"],
-               json.dumps(stored(home)[task_id]))
+               and listed[task_id].get("check_command") == commands["manual"]
+               and f"    check: {commands['manual']}" in plain,
+               json.dumps(stored(home)[task_id]) + "\n" + plain[-400:])
     bare = cli(home, "schedules", "edit", task_id, "--instructions", "")
     case.check("removing the instructions while a check is kept is refused",
                bare.returncode != 0 and "--check ''" in bare.stderr

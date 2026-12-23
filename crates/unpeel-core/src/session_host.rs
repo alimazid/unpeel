@@ -2362,6 +2362,29 @@ pub(crate) fn strip_leaked_herdr_process_env(cmd: &mut std::process::Command) {
     strip_env_prefix_from_process_command(cmd, std::env::vars_os(), HERDR_ENV_PREFIX);
 }
 
+/// Fork-only (#96): what a command the Host runs with no Session (a
+/// Scheduled Task's check) must not inherit, stripped as a Session's launch
+/// strips it, plus any Session identity (it has none).
+pub(crate) fn strip_inherited_process_env(cmd: &mut std::process::Command) {
+    for key in LEAKED_LAUNCHER_ENV_KEYS {
+        cmd.env_remove(key);
+    }
+    for runtime in crate::runtime_catalog::builtin_runtime_catalog().descriptors() {
+        for key in &runtime.environment.strip_inherited {
+            cmd.env_remove(key);
+        }
+    }
+    strip_leaked_herdr_process_env(cmd);
+    for key in [
+        "UNPEEL_SESSION_ID",
+        "UNPEEL_SESSION_DIR",
+        "UNPEEL_RUNTIME_GENERATION",
+        crate::session_identity::TRUST_EXPORTED_ID_ENV,
+    ] {
+        cmd.env_remove(key);
+    }
+}
+
 pub(crate) fn strip_leaked_herdr_pty_env(cmd: &mut CommandBuilder) {
     strip_env_prefix_from_pty_command(cmd, std::env::vars_os(), HERDR_ENV_PREFIX);
 }

@@ -72,7 +72,7 @@ fn the_list_is_the_samples_answer() {
 fn run_history_is_the_samples_answer_newest_first() {
     let samples = samples();
     with_seeded_root(|state, root| {
-        for name in ["runs", "limitedRuns", "retryRuns"] {
+        for name in ["runs", "limitedRuns", "retryRuns", "checkRuns"] {
             let sample = &samples["responses"][name];
             let answer = runs_at(state, root, &query(&sample["query"]));
             assert_eq!(answer, Ok(sample["body"].clone()), "{name}");
@@ -125,7 +125,7 @@ fn a_damaged_clock_costs_only_its_next_run() {
         let body = list_at(state, root);
         assert_eq!(body["schedules"][0]["nextRun"], Value::Null);
         assert_eq!(body["schedules"][0]["lastRun"]["runID"], "run_skipped");
-        assert_eq!(body["schedules"].as_array().map(Vec::len), Some(6));
+        assert_eq!(body["schedules"].as_array().map(Vec::len), Some(7));
     });
 }
 

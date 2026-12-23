@@ -30,6 +30,11 @@ struct Recording {
     /// checks have seen it.
     delete_after_checks: Option<usize>,
     checks: Mutex<usize>,
+    /// How each Run's check comes out (#96), and how many have run.
+    check_outcome: Option<CheckOutcome>,
+    check_runs: Mutex<usize>,
+    /// The text each screen read looked for the reply below.
+    screen_asked: Mutex<Vec<String>>,
 }
 
 impl Effects for Recording {
@@ -44,8 +49,11 @@ impl Effects for Recording {
         }
     }
 
-    fn check(&self, _: CheckRequest) -> crate::schedules::check::CheckOutcome {
-        unreachable!("no task here has a check command")
+    fn check(&self, _: CheckRequest) -> CheckOutcome {
+        *self.check_runs.lock().unwrap() += 1;
+        self.check_outcome
+            .clone()
+            .expect("only a task with a check runs one")
     }
 
     fn deliver(&self, session_id: &str, instructions: Option<&str>) -> Delivery {
@@ -63,7 +71,11 @@ impl Effects for Recording {
         })
     }
 
-    fn screen_reply(&self, _session_id: &str, _instructions: &str) -> Option<String> {
+    fn screen_reply(&self, _session_id: &str, instructions: &str) -> Option<String> {
+        self.screen_asked
+            .lock()
+            .unwrap()
+            .push(instructions.to_owned());
         self.screen.clone()
     }
 
@@ -1104,5 +1116,66 @@ fn a_task_deleted_between_its_clock_save_and_its_start_starts_no_run() {
             ]
         );
         assert!(effects.spawned.lock().unwrap().is_empty());
+    });
+}
+
+// ── Check commands (#96) ──
+
+/// A checked Run typed its check's output below its instructions, so its
+/// reply on screen is read below both, not from the output's echo.
+#[test]
+fn a_checked_runs_reply_is_read_below_the_check_output_it_typed() {
+    let effects = Recording {
+        check_outcome: Some(CheckOutcome::WorkFound {
+            stdout: "two new issues".into(),
+        }),
+        screen: Some("Both triaged.".into()),
+        ..Recording::default()
+    };
+    with_scheduler(effects, |scheduler, effects| {
+        let task = Schedule {
+            check_command: Some("./anything-new.sh".into()),
+            ..schedule(ScheduleTrigger::Daily {
+                time: "09:00".into(),
+            })
+        };
+        let task = Schedule {
+            preset_id: "claude".into(),
+            instructions: Some(INSTRUCTIONS.into()),
+            ..task
+        };
+        let tasks = [task];
+        sweep(scheduler, &tasks, &now(9, 0, 0));
+        assert!(latest(scheduler).is_checking());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *effects.check_runs.lock().unwrap() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        sweep(scheduler, &tasks, &now(9, 0, 1));
+        settle(effects, 1);
+        while effects.delivered.lock().unwrap().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        let (session_id, typed) = effects.delivered.lock().unwrap()[0].clone();
+        let typed = typed.expect("instructions typed");
+        assert!(typed.starts_with(INSTRUCTIONS) && typed.ends_with("two new issues"));
+        effects
+            .seen
+            .lock()
+            .unwrap()
+            .insert(session_id.clone(), (SessionSeen::Live, None));
+        for (status, at) in [
+            (AgentStatus::Idle, now(9, 0, 2)),
+            (AgentStatus::Working, now(9, 0, 5)),
+            (AgentStatus::Idle, now(9, 1, 0)),
+        ] {
+            sweep_seeing(scheduler, &tasks, &seeing(&session_id, status), &at);
+        }
+        let done = latest(scheduler);
+        assert_eq!(done.status, RunStatus::Done);
+        assert_eq!(done.snippet.as_deref(), Some("Both triaged."));
+        assert_eq!(*effects.screen_asked.lock().unwrap(), vec![typed]);
     });
 }

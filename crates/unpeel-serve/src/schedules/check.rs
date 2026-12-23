@@ -34,8 +34,14 @@ const STDERR_LINE_MAX_CHARS: usize = 200;
 pub const OUTPUT_MAX_CHARS: usize = 8_000;
 /// The line the check's stdout follows in the instructions.
 const HEADING: &str = "Check output:";
-/// The line that ends a cut output.
+/// The line that ends an output cut at [`OUTPUT_MAX_CHARS`].
 const CUT_MARK: &str = "[check output cut at 8,000 characters]";
+/// The line that ends an output cut sooner, to keep the instructions within
+/// what one prompt may type.
+const CUT_TO_FIT_MARK: &str = "[check output cut to fit the instructions]";
+/// The line breaks the block adds: two before [`HEADING`], one after it,
+/// one before a mark.
+const BLOCK_BREAKS: usize = 4;
 /// The reason on a `no_work` Run's line.
 pub const NOTHING_NEW: &str = "the check found nothing new";
 
@@ -121,28 +127,30 @@ fn duration(ms: u64) -> String {
 /// `instructions` with the check's `stdout` after them under
 /// [`HEADING`]: its trailing blank lines dropped, cut at
 /// [`OUTPUT_MAX_CHARS`] with a mark when longer, and nothing at all when it
-/// printed nothing. The whole stays within what one prompt may type.
+/// printed nothing. The whole stays within what one prompt may type: an
+/// output cut sooner for that says so in its own mark.
 pub fn with_output(instructions: &str, stdout: &str) -> String {
     let output = stdout.trim_end();
     if output.trim().is_empty() {
         return instructions.to_owned();
     }
+    let longest_mark = CUT_MARK.len().max(CUT_TO_FIT_MARK.len());
     let room = unpeel_core::initial_text::MAX_INITIAL_TEXT_BYTES
-        .saturating_sub(instructions.len() + HEADING.len() + CUT_MARK.len() + 4);
+        .saturating_sub(instructions.len() + HEADING.len() + longest_mark + BLOCK_BREAKS);
     let mut kept = String::new();
-    let mut cut = false;
+    let mut mark = None;
     for (index, character) in output.chars().enumerate() {
-        if index == OUTPUT_MAX_CHARS || kept.len() + character.len_utf8() > room {
-            cut = true;
+        if index == OUTPUT_MAX_CHARS {
+            mark = Some(CUT_MARK);
+            break;
+        }
+        if kept.len() + character.len_utf8() > room {
+            mark = Some(CUT_TO_FIT_MARK);
             break;
         }
         kept.push(character);
     }
-    let mark = if cut {
-        format!("\n{CUT_MARK}")
-    } else {
-        String::new()
-    };
+    let mark = mark.map(|mark| format!("\n{mark}")).unwrap_or_default();
     format!("{instructions}\n\n{HEADING}\n{kept}{mark}")
 }
 

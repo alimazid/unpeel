@@ -14,7 +14,7 @@ struct RemoteScheduledTasksTests {
         )
         #expect(list.revision == "0000000000000000")
         #expect(list.schedules.map(\.id)
-            == ["sch_daily", "sch_paused", "sch_future", "sch_weekly", "sch_cron", "sch_overlap"])
+            == ["sch_daily", "sch_paused", "sch_future", "sch_weekly", "sch_cron", "sch_overlap", "sch_checked"])
 
         let daily = list.schedules[0]
         #expect(daily.name == "Morning briefing")
@@ -44,6 +44,25 @@ struct RemoteScheduledTasksTests {
         #expect(overlap.lastRun?.runID == "run_overnight")
         #expect(overlap.lastRun?.status == .needsYou)
         #expect(overlap.lastRun?.sessionID == "9a1c2b3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d")
+        #expect(overlap.checkCommand == nil)
+
+        // A Run whose check is still running is in progress with no Session (#96).
+        let checked = list.schedules[6]
+        #expect(checked.checkCommand == "./new-issues.sh")
+        #expect(checked.lastRun?.status == .running && checked.lastRun?.sessionID == nil)
+    }
+
+    /// A check that found nothing new is its own status, with no Session (#96).
+    @Test func aCheckedTasksRunsDecodeWithNothingNew() throws {
+        let history = try JSONDecoder().decode(
+            RemoteScheduleRunHistory.self,
+            from: try sampleData(["responses", "checkRuns", "body"])
+        )
+        #expect(history.runs.map(\.runID) == ["run_checking", "run_empty", "run_found"])
+        #expect(history.runs.map(\.status) == [.running, .noWork, .done])
+        #expect(history.runs[1].sessionID == nil)
+        #expect(history.runs[1].reason == "the check found nothing new")
+        #expect(history.runs[2].sessionID == "3c2b1a09-8f7e-4d6c-b5a4-938271605f4e")
     }
 
     @Test func runHistoryDecodesNewestFirstWithItsOpenStatuses() throws {

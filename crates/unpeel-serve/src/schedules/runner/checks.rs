@@ -84,14 +84,19 @@ impl Scheduler {
     }
 
     /// A check's outcome is kept until its Run's line has moved past
-    /// `checking`, so a sweep that could not record it sees it again.
+    /// `checking`, so a sweep that could not record it sees it again; what
+    /// a checked Run typed, while it is its task's latest Run (a Host that
+    /// restarts reads its reply below the task's instructions alone).
     pub(super) fn forget_settled_checks(&mut self, tasks: &[TaskState]) {
-        self.check_outcomes.retain(|run_id, _| {
+        let latest = |run_id: &str, checking: bool| {
             tasks.iter().any(|task| {
                 task.latest_run
                     .as_ref()
-                    .is_some_and(|run| run.run_id == *run_id && run.is_checking())
+                    .is_some_and(|run| run.run_id == run_id && (!checking || run.is_checking()))
             })
-        });
+        };
+        self.check_outcomes.retain(|run_id, _| latest(run_id, true));
+        self.typed_after_check
+            .retain(|run_id, _| latest(run_id, false));
     }
 }

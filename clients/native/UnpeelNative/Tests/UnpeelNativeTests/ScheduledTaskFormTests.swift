@@ -184,12 +184,14 @@ struct ScheduledTaskFormTests {
         let task = RemoteScheduledTask(
             id: "sch_1", name: "Morning", projectID: "p", presetID: "claude",
             trigger: RemoteScheduleTrigger(kind: "cron", expr: "0 9 * * 1-5"),
-            enabled: false, notifyWhenDone: false, instructions: "brief me"
+            enabled: false, notifyWhenDone: false, instructions: "brief me",
+            checkCommand: "./anything-new.sh"
         )
         #expect(ScheduledTaskForm.duplicateRequest(of: task) == RemoteScheduleCreate(
             name: "Morning copy", projectID: "p", presetID: "claude",
             trigger: RemoteScheduleTrigger(kind: "cron", expr: "0 9 * * 1-5"),
-            instructions: "brief me", enabled: false, notifyWhenDone: false
+            instructions: "brief me", checkCommand: "./anything-new.sh",
+            enabled: false, notifyWhenDone: false
         ))
         let untitled = RemoteScheduledTask(id: "sch_2", name: " ", projectID: "p", presetID: "ok",
                                            trigger: RemoteScheduleTrigger(kind: "hourly", minute: 0))

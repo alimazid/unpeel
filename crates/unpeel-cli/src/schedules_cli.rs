@@ -278,13 +278,13 @@ fn add_instructions(args: &Args) -> Result<Option<String>, String> {
     Ok(Some(text.clone()))
 }
 
-/// `--check`, as every writer saves it (`save::check_command`); checked
+/// `--check`, as every writer saves it (`save::read_check_command`); checked
 /// with the rest of the task (only beside instructions).
 fn add_check(args: &Args) -> Result<Option<String>, String> {
     let Some(text) = args.values.get("check") else {
         return Ok(None);
     };
-    match save::check_command(text) {
+    match save::read_check_command(text) {
         Ok(None) => Err("--check cannot be empty".into()),
         Ok(command) => Ok(command),
         Err(refusal) => Err(format!("--check: {refusal}")),
@@ -534,7 +534,7 @@ fn edit_change(args: &Args, schedule: &Schedule) -> Result<ScheduleEdit, String>
         check_command: args
             .values
             .get("check")
-            .map(|text| save::check_command(text))
+            .map(|text| save::read_check_command(text))
             .transpose()
             .map_err(|refusal| format!("--check: {refusal}"))?,
     })
@@ -577,12 +577,8 @@ fn check_edit_runs(schedule: &Schedule, change: &ScheduleEdit) -> Result<(), Str
         Some(given) => given.as_deref(),
         None => schedule.check_command.as_deref(),
     };
-    if check_command.is_some() && instructions.is_none_or(|text| text.trim().is_empty()) {
-        return Err(format!(
-            "{}; remove it with --check ''",
-            SaveRefusal::CheckNeedsInstructions
-        ));
-    }
+    save::check_has_instructions(instructions, check_command)
+        .map_err(|refusal| format!("{refusal}; remove it with --check ''"))?;
     let changes_the_run = change.project_id.is_some()
         || change.preset_id.is_some()
         || matches!(change.instructions, Some(Some(_)))

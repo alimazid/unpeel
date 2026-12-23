@@ -293,13 +293,11 @@ fn edit(
     let host = require(host)?;
     change.trigger = edited_trigger(host, body, &stored, &current, change.enabled)?;
     let edited = decode(&schedules::apply_edit(&stored, &change, now_ms))?;
-    let has_instructions = edited
-        .instructions
-        .as_deref()
-        .is_some_and(|text| !text.trim().is_empty());
-    if edited.check_command.is_some() && !has_instructions {
-        return Err(refused(SaveRefusal::CheckNeedsInstructions));
-    }
+    save::check_has_instructions(
+        edited.instructions.as_deref(),
+        edited.check_command.as_deref(),
+    )
+    .map_err(refused)?;
     if change.project_id.is_some()
         || change.preset_id.is_some()
         || matches!(change.instructions, Some(Some(_)))
@@ -436,12 +434,12 @@ fn instructions_field(body: &Map<String, Value>) -> Result<Option<Option<String>
 }
 
 /// `checkCommand`, like `instructions`: absent → `None`; `null` or blank →
-/// `Some(None)`; else the command as saved (`save::check_command`).
+/// `Some(None)`; else the command as saved (`save::read_check_command`).
 fn check_command_field(body: &Map<String, Value>) -> Result<Option<Option<String>>, Failure> {
     match body.get("checkCommand") {
         None => Ok(None),
         Some(Value::Null) => Ok(Some(None)),
-        Some(Value::String(text)) => save::check_command(text).map(Some).map_err(refused),
+        Some(Value::String(text)) => save::read_check_command(text).map(Some).map_err(refused),
         Some(_) => Err(invalid("checkCommand must be text")),
     }
 }

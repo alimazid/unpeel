@@ -40,7 +40,7 @@ pub const MAX_CHECK_COMMAND_BYTES: usize = 4096;
 
 /// A check command as every writer saves it: trimmed, at most
 /// [`MAX_CHECK_COMMAND_BYTES`], without NUL. Blank is none.
-pub fn check_command(raw: &str) -> Result<Option<String>, SaveRefusal> {
+pub fn read_check_command(raw: &str) -> Result<Option<String>, SaveRefusal> {
     let command = raw.trim();
     if command.is_empty() {
         return Ok(None);
@@ -203,6 +203,8 @@ pub struct RunTarget<'a> {
 /// command (blank is none) only beside instructions. A preset
 /// edited into a plain command since the task was saved fails here too,
 /// rather than typing the instructions into a shell.
+///
+/// A check command needs instructions ([`check_has_instructions`]).
 pub fn check_runnable<'a>(
     project_id: &str,
     preset_id: &str,
@@ -237,9 +239,7 @@ pub fn check_runnable<'a>(
         }
     }
     let check_command = check_command.filter(|command| !command.trim().is_empty());
-    if check_command.is_some() && instructions.is_none() {
-        return Err(SaveRefusal::CheckNeedsInstructions);
-    }
+    check_has_instructions(instructions, check_command)?;
     Ok(RunTarget {
         project,
         preset,
@@ -247,6 +247,19 @@ pub fn check_runnable<'a>(
         instructions,
         check_command,
     })
+}
+
+/// A check command (#96) runs only before an agent's instructions: one on a
+/// task without them (blank counts as none) is refused, by every writer.
+pub fn check_has_instructions(
+    instructions: Option<&str>,
+    check_command: Option<&str>,
+) -> Result<(), SaveRefusal> {
+    let given = |text: Option<&str>| text.is_some_and(|text| !text.trim().is_empty());
+    if given(check_command) && !given(instructions) {
+        return Err(SaveRefusal::CheckNeedsInstructions);
+    }
+    Ok(())
 }
 
 /// [`check_runnable`] against the Host's catalog.

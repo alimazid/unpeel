@@ -33,6 +33,9 @@ pub(super) fn list(json: bool) -> Result<(), String> {
             row["next_run"].as_str().unwrap_or("-"),
             row["last_run"]["status"].as_str().unwrap_or("-"),
         );
+        if let Some(check) = &schedule.check_command {
+            println!("    check: {check}");
+        }
     }
     Ok(())
 }
